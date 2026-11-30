@@ -4,6 +4,8 @@ export const MEMBERSHIP_BADGES = {
   "make-it-yours": { label: "Make It Yours", description: "Add your profile photo, bio, and member tag." },
   "first-words": { label: "First Words", description: "Write your first private journal entry." },
   "your-story": { label: "F1 Badge", description: "Keep three complete Foundations timeline entries." },
+  "foundations-2": { label: "F2 Badge", description: "Awarded by Ruined for Foundations 2." },
+  "foundations-3": { label: "F3 Badge", description: "Awarded by Ruined for Foundations 3." },
   "foundations-4": { label: "F4 Badge", description: "Write and keep a letter to your future self." },
   "time-2026-12": { label: "TIME Badge", description: "Choose one action and make room for it in MY 168." },
   "on-the-record": { label: "On the Record", description: "Publish your first public Timeline entry." },

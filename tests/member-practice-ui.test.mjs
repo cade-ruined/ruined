@@ -213,6 +213,38 @@ test("a released TBD assignment keeps its full deck available without inventing 
   ui.unmount();
 });
 
+test("manually awarded F2 and F3 show earned artwork and call access without inventing assignments", async () => {
+  for (const course of ["f2", "f3"]) {
+    const initial = snapshot();
+    initial.releases[course] = true;
+    initial.badges[course] = { earned: true, earnedAt: "2026-11-30T19:00:00Z", completed: 1, target: 1 };
+    const overview = fixture({ initial });
+    assert.match(text(overview.render()), /Awarded by RuinedBadge earned/);
+    assert.ok(overview.find(node => node.props["aria-label"] === `${course.toUpperCase()} Badge earned`));
+    overview.unmount();
+
+    const ui = fixture({ initial, initialCourse: course });
+    assert.match(text(ui.render()), new RegExp(`${course.toUpperCase()} Badge earned\\.`));
+    assert.match(text(ui.render()), /Awarded by Ruined\. Revisit the call deck/);
+    assert.doesNotMatch(text(ui.render()), /Assignment to be announced|Start assignment|Continue entry|Write my letter/);
+    assert.equal(nodes(ui.render()).some(node => node.type === "textarea" || node.type === "input"), false);
+    await ui.click("View deck ↗");
+    assert.equal(ui.navigations.at(-1), `/my/practice/deck/${course}`);
+    assert.equal(ui.requests.length, 0);
+    ui.unmount();
+  }
+});
+
+test("a manual badge does not bypass a Foundations release gate", () => {
+  const initial = snapshot();
+  initial.badges.f3 = { earned: true, earnedAt: "2026-11-30T19:00:00Z", completed: 1, target: 1 };
+  const ui = fixture({ initial, initialCourse: "f3" });
+  assert.ok(ui.find(node => node.props["aria-label"] === "F3 Badge earned"));
+  assert.equal(nodes(ui.render()).some(node => node.type === "button" && text(node) === "View deck ↗"), false);
+  assert.equal(ui.requests.length, 0);
+  ui.unmount();
+});
+
 test("rapid typing then a shell link waits for every serialized private letter save", async () => {
   let releaseFirst;
   const initial = snapshot(); initial.releases.f4 = true;

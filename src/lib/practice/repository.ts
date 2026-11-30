@@ -112,8 +112,9 @@ async function snapshot(tx: postgres.TransactionSql, identity: MemberIdentity, f
   const rows = await tx<Array<{ badge_key: string; progress: number; target: number; earned_at: Date | null }>>`
     select progress.badge_key,progress.progress,progress.target,
       case when progress.progress >= progress.target and progress.earned_at <= statement_timestamp() then award.earned_at else null end as earned_at
-    from private.ruined_practice_badge_progress(${identity.memberId}::uuid) progress
+    from private.ruined_member_badge_progress(${identity.memberId}::uuid) progress
     left join member_badge_awards award on award.member_id = ${identity.memberId}::uuid and award.badge_key = progress.badge_key
+    where progress.badge_key in ('your-story', 'foundations-2', 'foundations-3', 'foundations-4', 'time-2026-12')
   `;
   const badge = (key: string, target: number): PracticeBadge => {
     const row = rows.find(item => item.badge_key === key);
@@ -126,7 +127,7 @@ async function snapshot(tx: postgres.TransactionSql, identity: MemberIdentity, f
     letter: { body: work.letter_body, keptAt: iso(work.letter_kept_at) },
     time: { action: work.time_action, category: work.time_category, minutes: work.time_minutes,
       sourceCategory: work.time_source_category, sourceMinutes: work.time_source_minutes, keptAt: iso(work.time_kept_at) },
-    badges: { f1: badge("your-story", 3), f4: badge("foundations-4", 1), time: badge("time-2026-12", 2) },
+    badges: { f1: badge("your-story", 3), f2: badge("foundations-2", 1), f3: badge("foundations-3", 1), f4: badge("foundations-4", 1), time: badge("time-2026-12", 2) },
   };
 }
 

@@ -24,6 +24,28 @@ test("public profile badges expose readable names and load the existing artwork 
   ui.unmount();
 });
 
+test("manually awarded Foundations 2 and 3 badges show their own artwork, honest reason and original downloads", () => {
+  for (const number of [2, 3]) {
+    const badge = {
+      key: `foundations-${number}`, label: `F${number} Badge`,
+      description: `Awarded by Ruined for Foundations ${number}.`, earnedAt: "2026-11-30T18:00:00Z",
+    };
+    const ui = fixture({ badges: [badge], presentation: "profile" });
+    const trigger = `${badge.label} badge. View details`;
+    const artwork = `/membership/badges/foundations-f${number}-v2.png`;
+    assert.equal(nodes(ui.button(trigger)).find(node => node.type === "img").props.src, artwork);
+    const tree = ui.click(trigger);
+    const dialog = nodes(tree).find(node => node.type === "dialog");
+    assert.equal(text(nodes(tree).find(node => node.props.id === dialog.props["aria-describedby"])), badge.description);
+    assert.doesNotMatch(text(tree), /completed|finished|attended/i);
+    const download = nodes(tree).find(node => node.type === "a" && node.props.download);
+    assert.equal(download.props.href, artwork);
+    assert.equal(download.props.download, `ruined-foundations-f${number}-badge.png`);
+    assert.equal(ui.requests.length, 0, "Viewing a manual award does not create completion evidence");
+    ui.unmount();
+  }
+});
+
 test("badge details open inside their profile modal and Escape returns focus without closing the profile", () => {
   const ui = badgeUIFixture({ badges: [award], presentation: "profile" }, { ancestorDialog: true });
   const tree = ui.click("I Was Here badge. View details");
