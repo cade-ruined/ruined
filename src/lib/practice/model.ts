@@ -29,7 +29,7 @@ export type PracticeSnapshot = {
   lastTimelineEntryId: string | null;
   letter: { body: string; keptAt: string | null };
   time: PracticeTimeFields & { keptAt: string | null };
-  badges: { f1: PracticeBadge; f4: PracticeBadge; time: PracticeBadge };
+  badges: Record<PracticeCourse, PracticeBadge>;
 };
 export type PracticeAction =
   | { action: "save_timeline_draft"; ownerId: string; expectedRevision: string; fields: PracticeTimelineDraft }
@@ -95,6 +95,6 @@ export function previewPracticeSnapshot(now: Date = new Date()): PracticeSnapsho
     timeline: { entries: [], revision: "0", completeEntryIds: [] }, timelineDraft: null, lastTimelineEntryId: null,
     letter: { body: "", keptAt: null },
     time: { action: "", category: "", minutes: 0, sourceCategory: "", sourceMinutes: 0, keptAt: null },
-    badges: { f1: { earned: false, earnedAt: null, completed: 0, target: 3 }, f4: { earned: false, earnedAt: null, completed: 0, target: 1 }, time: { earned: false, earnedAt: null, completed: 0, target: 2 } },
+    badges: { f1: { earned: false, earnedAt: null, completed: 0, target: 3 }, f2: { earned: false, earnedAt: null, completed: 0, target: 1 }, f3: { earned: false, earnedAt: null, completed: 0, target: 1 }, f4: { earned: false, earnedAt: null, completed: 0, target: 1 }, time: { earned: false, earnedAt: null, completed: 0, target: 2 } },
   };
 }

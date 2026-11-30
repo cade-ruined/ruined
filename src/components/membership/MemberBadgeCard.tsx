@@ -11,6 +11,8 @@ const artworks: Record<string, { src: string; filename: string }> = {
   "make-it-yours": { src: "/membership/badges/make-it-yours-v2.png", filename: "ruined-make-it-yours-badge.png" },
   "first-words": { src: "/membership/badges/first-words-v2.png", filename: "ruined-first-words-badge.png" },
   "your-story": { src: "/membership/badges/foundations-f1-v2.png", filename: "ruined-foundations-f1-badge.png" },
+  "foundations-2": { src: "/membership/badges/foundations-f2-v2.png", filename: "ruined-foundations-f2-badge.png" },
+  "foundations-3": { src: "/membership/badges/foundations-f3-v2.png", filename: "ruined-foundations-f3-badge.png" },
   "foundations-4": { src: "/membership/badges/foundations-f4-v2.png", filename: "ruined-foundations-f4-badge.png" },
   "on-the-record": { src: "/membership/badges/on-the-record-v1.png", filename: "ruined-on-the-record-badge.png" },
   "groundwork": { src: "/membership/badges/groundwork-v2.png", filename: "ruined-groundwork-badge.png" },
@@ -20,7 +22,7 @@ const artworks: Record<string, { src: string; filename: string }> = {
   "open-door": { src: "/membership/badges/open-door-v2.png", filename: "ruined-open-door-badge.png" },
   "in-real-life": { src: "/membership/badges/in-real-life-v2.png", filename: "ruined-in-real-life-badge.png" },
 };
-const stampNumbers: Record<string, string> = { "early-supporter": "01", "one-year": "1", "foundations-4": "F4", "time-2026-12": "TIME" };
+const stampNumbers: Record<string, string> = { "early-supporter": "01", "one-year": "1", "foundations-2": "F2", "foundations-3": "F3", "foundations-4": "F4", "time-2026-12": "TIME" };
 export function badgeArtwork(badge: Pick<BadgeDisplay, "key">) { return artworks[badge.key]; }
 export function badgeStamp(badge: Pick<BadgeDisplay, "key" | "stamp">) { return badge.stamp ?? stampNumbers[badge.key] ?? "•"; }
 const earnedDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
