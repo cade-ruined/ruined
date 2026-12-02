@@ -73,7 +73,7 @@ test("quick creation sends one complete publish request with the supplied Meet l
   assert.equal(f.field("duration").props.defaultValue, "60");
   assert.equal(elements(f.draw()).find((node) => node.type === "details").props.open, undefined);
   assert.equal(f.field("capacity"), undefined);
-  assert.match(text(f.draw()), /sends calendar invitations to this audience/);
+  assert.match(text(f.draw()), /Google invitations start seven days before the call/);
   f.change();
   await f.submit();
   assert.deepEqual(f.calls, [{ url: "/api/ops/experiences", method: "POST", body: {

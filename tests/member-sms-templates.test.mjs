@@ -92,7 +92,7 @@ for(const change of ["template_edit","template_disable","stop"]){
   test(`dispatch rechecks ${change} after reservation and never sends stale or suppressed copy`,async t=>{
     const f=await fixture(t),m=await f.member(),consentId=await f.consent(m),event=await f.event();
     const input={memberId:m.memberId,kind:"call_reminder",expectedConsentId:consentId,reminderKey:`template-race:${change}`,
-      callDetails:{eventId:event.eventId,title:event.title,startsAt:event.startsAt,timeZone:event.timeZone}};
+      callDetails:{meetingUrl:"https://meet.google.com/abc-defg-hij",eventId:event.eventId,title:event.title,startsAt:event.startsAt,timeZone:event.timeZone}};
     f.hooks.afterTransaction=async()=>{
       if(!(await f.db.query("select count(*)::int as n from private.member_sms_delivery_attempts")).rows[0].n)return;
       f.hooks.afterTransaction=null;

@@ -1,3 +1,4 @@
+import { canonicalCallMeetUrl } from "@/lib/google/meet-url";
 import { memberSmsReminderBody, type MemberSmsReminder } from "./member-sms-model";
 
 export const MEMBER_SMS_TEMPLATE_IDS = ["opt_in_confirmation", "call_reminder", "foundations_01", "day_before"] as const;
@@ -81,8 +82,8 @@ export function renderMemberSmsTemplate(template: MemberSmsTemplateConfig, input
     tokens.call_title = details.title.replace(/\s+/g, " ").trim();
     tokens.call_date_time = new Intl.DateTimeFormat("en-US", { timeZone: details.timeZone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(details.startsAt));
     tokens.call_time = new Intl.DateTimeFormat("en-US", { timeZone: details.timeZone, hour: "numeric", minute: "2-digit", timeZoneName: "shortGeneric" }).format(new Date(details.startsAt));
-    tokens.call_link = `${publicOrigin}/my/experiences`;
-    tokens.meeting_link = details.meetingUrl ?? "";
+    tokens.call_link = canonicalCallMeetUrl(details.meetingUrl) ?? "";
+    tokens.meeting_link = tokens.call_link;
   }
   const body = template.body.replace(/\{\{([a-z_]+)\}\}/g, (_match, token: string) => {
     if (!tokens[token]) throw new MemberSmsTemplateError(400, "Required call details are unavailable."); return tokens[token];

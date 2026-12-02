@@ -6,6 +6,7 @@ import { getStandingFounderInvitationEnrolledAt, memberEligibleForExperience,
   memberEligibleForExperienceWithoutStandingInvitation } from "@/lib/platform/experience-member-access";
 import { acceptedMemberSmsConsentSql } from "@/lib/membership/member-sms-consent";
 import { memberSmsFundedEligibilitySql } from "./member-sms-eligibility";
+import { canonicalCallMeetUrl } from "@/lib/google/meet-url";
 import type { MemberSmsReminder } from "./member-sms-model";
 import { memberSmsCallReminderKey, type MemberSmsAutomationConfiguration } from "./member-sms-automation-model";
 import { readMemberSmsTemplates } from "./member-sms-template-repository";
@@ -114,14 +115,14 @@ export async function memberSmsAutomationReminder(sql: Sql, job: Job): Promise<M
       and registration_mode='internal',false) as "foundations01"
     from experiences left join private.member_email_cadence_event_bindings binding on binding.experience_id=experiences.id
     where experiences.id=${job.eventId}::uuid`;
-  const meetings = event?.foundations01 ? await sql<Array<{ metadata: unknown }>>`select metadata from integration_entity_links
+  const meetings = event ? await sql<Array<{ metadata: unknown }>>`select metadata from integration_entity_links
     where provider='google' and local_entity_type='experience' and local_entity_id=${job.eventId}
       and external_entity_type='meet_space' and livemode=${googleCommunicationLivemode()}` : [];
-  const meetingUrl = meetings.map(item=>googleCommunicationUrlFromMetadata("meet",item.metadata)).find(Boolean) ?? undefined;
-  if (!event) return null;
+  const meetingUrl = meetings.map(item=>canonicalCallMeetUrl(googleCommunicationUrlFromMetadata("meet",item.metadata))).find(Boolean) ?? undefined;
+  if (!event || !meetingUrl) return null;
   return { memberId: job.memberId, kind: job.kind, reminderKey: job.reminderKey, expectedConsentId: job.expectedConsentId ?? undefined,
     callDetails: { eventId: job.eventId, startsAt: new Date(job.startsAt).toISOString(), title: event.title, timeZone: event.timeZone, foundations01: event.foundations01,
-      ...(job.reminderKey.endsWith(":24h") ? { reminderStage: "day_before" as const } : {}), ...(event.foundations01 ? { meetingUrl } : {}) } };
+      ...(job.reminderKey.endsWith(":24h") ? { reminderStage: "day_before" as const } : {}), meetingUrl } };
 }
 
 export async function finishMemberSmsAutomationJob(sql: Sql, id: string, outcome: string): Promise<void> {
@@ -228,7 +229,7 @@ export async function validateMemberSmsAutomationOccurrence(tx: TransactionSql, 
     where provider='google' and local_entity_type='experience' and local_entity_id=${event.id}
       and external_entity_type='meet_space' and livemode=${googleCommunicationLivemode()} for share`;
   return meetings.some(meeting => {
-    const url = googleCommunicationUrlFromMetadata("meet", meeting.metadata);
-    return Boolean(url) && (!foundations01 || url === input.callDetails!.meetingUrl);
+    const url = canonicalCallMeetUrl(googleCommunicationUrlFromMetadata("meet", meeting.metadata));
+    return Boolean(url) && url === input.callDetails!.meetingUrl;
   });
 }

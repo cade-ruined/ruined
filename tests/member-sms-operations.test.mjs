@@ -122,7 +122,7 @@ test("saved template previews and forecasts use edited copy, timing and enabled 
   const template = view.templates.find(row => row.id === "call_reminder");
   assert.equal(template.editableBody, edited); assert.equal(template.revision, 1); assert.equal(template.noticeMinutes, 90);
   assert.match(template.timing, /90 minutes before/); assert.match(template.body, /starts at/);
-  assert.deepEqual(template.variables, ["Call title", "Call time", "Member call-details link"]);
+  assert.deepEqual(template.variables, ["Call title", "Call time", "Google Meet link"]);
   assert.equal(view.upcoming.items.length, 2);
   const dayBefore = view.upcoming.items.find(row => row.reminderStage === "day_before");
   const short = view.upcoming.items.find(row => !row.reminderStage);
@@ -164,7 +164,7 @@ test("edited day-before history keeps the exact dispatched snapshot and identifi
   const model = f.load("src/lib/communications/member-sms-template-model.ts");
   const template = model.defaultMemberSmsTemplates().find(row => row.id === "day_before");
   const key = `call:${e.eventId}:${Date.parse(e.startsAt)}:24h`;
-  const input = { memberId:m.memberId,kind:"call_reminder",reminderKey:key,expectedConsentId:c,callDetails:{...e,reminderStage:"day_before"} };
+  const input = { memberId:m.memberId,kind:"call_reminder",reminderKey:key,expectedConsentId:c,callDetails:{...e,meetingUrl:"https://meet.google.com/abc-defg-hij",reminderStage:"day_before"} };
   const sent = model.renderMemberSmsTemplate({...template,body:"Ruined: Tomorrow, make time for {{call_title}}. Join: {{call_link}}."}, input, ORIGIN);
   await attempt(f,m,c,{kind:"call_reminder",key,body:sent,snapshot:true});
   await f.db.query("update private.member_sms_templates set body=$1,enabled=true where id='day_before'", ["Ruined: A new message for {{call_title}}. Join: {{call_link}}."]);

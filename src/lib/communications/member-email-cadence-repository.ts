@@ -5,6 +5,7 @@ import { getApplicationDatabase } from "@/lib/database/server";
 import { getStandingFounderInvitationEnrolledAt, getStandingFounderInvitationMemberIds,
   memberEligibleForExperience, memberEligibleForExperienceSnapshot,
   memberEligibleForExperienceWithoutStandingInvitation } from "@/lib/platform/experience-member-access";
+import { canonicalCallMeetUrl } from "@/lib/google/meet-url";
 import { googleCommunicationLivemode, googleCommunicationUrlFromMetadata } from "@/lib/google/communications";
 import { cadenceOccurrences, cadenceOccurrenceIsDue, getMemberEmailCadenceConfiguration, type CadenceConfiguration } from "./member-email-cadence-model";
 import type { CadenceDelivery, CadenceDeliveryClaim, CadenceEmailPayload, CadenceEventSnapshot, CadencePlan, CadenceRecipient } from "./member-email-cadence-types";
@@ -31,19 +32,23 @@ export async function readCadenceEvent(tx: TransactionSql, id: string, lock = fa
       and kind in ('weekly_call','circle_meeting','academy_session','member_event')
       and visibility<>'public' and registration_mode<>'external'
     ${lock ? tx`for share` : tx``}`;
-  return row ? { ...row, startsAt: iso(row.startsAt), endsAt: iso(row.endsAt) } : null;
+  return row ? { ...row, startsAt: iso(row.startsAt), endsAt: iso(row.endsAt), meetingUrl: await readCadenceMeetingUrl(tx, id, lock) } : null;
 }
 
 export function sameCadenceEvent(a: CadenceEventSnapshot | null, b: CadenceEventSnapshot): boolean {
-  return a !== null && Object.keys(b).every(key => a[key as keyof CadenceEventSnapshot] === b[key as keyof CadenceEventSnapshot]);
+  return a !== null && Object.keys(b).every(key => key === "meetingUrl" || a[key as keyof CadenceEventSnapshot] === b[key as keyof CadenceEventSnapshot]);
 }
 
-export async function cadenceCallReady(tx: TransactionSql, id: string, lock = false): Promise<boolean> {
+export async function readCadenceMeetingUrl(tx: TransactionSql, id: string, lock = false): Promise<string | null> {
   const links = await tx<Array<{ metadata: unknown }>>`select metadata from integration_entity_links
     where provider='google' and local_entity_type='experience' and local_entity_id=${id}
       and external_entity_type='meet_space' and livemode=${googleCommunicationLivemode()}
     ${lock ? tx`for share` : tx``}`;
-  return links.some(link => Boolean(googleCommunicationUrlFromMetadata("meet", link.metadata)));
+  return links.map(link => canonicalCallMeetUrl(googleCommunicationUrlFromMetadata("meet", link.metadata))).find(Boolean) ?? null;
+}
+
+export async function cadenceCallReady(tx: TransactionSql, id: string, lock = false): Promise<boolean> {
+  return Boolean(await readCadenceMeetingUrl(tx, id, lock));
 }
 
 /** Internal calls use their roster or canonical standing team invitation. */
@@ -285,7 +290,15 @@ export async function withCadenceDelivery<T>(claim: CadenceDeliveryClaim, lease:
     valid = valid && Boolean(recipient?.eligible && recipient.email===job.expectedEmail && recipient.consentId===job.consentId
       && Date.parse(recipient.registeredAt)<=Date.parse(iso(job.dueAt))
       && (!job.payload || job.payload.to===recipient.email));
-    if (valid && event) valid = await cadenceCallReady(tx,event.id,true);
+    if (valid && event) valid = Boolean(event.meetingUrl);
+    if (valid && job.payload && event?.meetingUrl && (
+      !job.payload.text.includes(event.meetingUrl) || !job.payload.html.includes(`href="${event.meetingUrl}"`)
+    )) {
+      // Frozen bytes may already have reached Resend. Stop the replay if the link changed.
+      await tx`update private.member_email_cadence_deliveries set status='manual_review',
+        last_error='meeting_link_changed',lock_token=null,locked_at=null,updated_at=clock_timestamp() where id=${claim.id}::uuid`;
+      return {kind:"manualReview" as const};
+    }
     if (!valid || !plan || !event || !recipient) {
       const uncertain = Boolean(job.firstAttemptAt);
       await tx`update private.member_email_cadence_deliveries set status=${uncertain ? "manual_review" : "cancelled"},

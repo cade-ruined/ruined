@@ -375,4 +375,43 @@ test("complimentary registration reconciles real access without fabricating memb
     }), error => error.code === "course_locked" && error.status === 403);
     assert.deepEqual(await evidence(crewLike), before);
   });
+
+  await t.test("named live-cohort graduation requires an administrator and an elapsed registered F04; paid and complimentary evidence is preserved", async () => {
+    const paid = await member({ billing: "active" }); await legacyComplete(paid);
+    const comp = await complimentary(); await reconcile(comp);
+    const experienceId = randomUUID();
+    await db.query(`insert into experiences(id, slug, kind, title, status, published_at, starts_at, ends_at, visibility)
+      values ($1,'historical-cohort-four','weekly_call','Final call','published',now()-interval '2 weeks',
+      now()-interval '1 day',now()-interval '22 hours','invite_only')`, [experienceId]);
+    await db.query(`insert into private.member_email_cadence_event_bindings(experience_id,kind,track,cohort_month,approved_by)
+      values ($1,'foundations_01','members','2026-11',$2)`, [experienceId, admin.auth]);
+    const record = (m, actor=admin.auth) => sql.begin(tx => load("src/lib/foundations/operator-graduation.ts")
+      .attestLiveFoundationsGraduation(tx, {memberId:m.id, experienceId, actorAuthUserId:actor, reason:"Crew confirmed completion of the live November cohort."}));
+    const register = m => db.query(`insert into experience_registrations(experience_id, member_id, person_id, source)
+      values ($1,$2,$3,'ops')`, [experienceId,m.id,m.person]);
+    await register(paid);
+    await assert.rejects(record(paid), /registered.*ended Foundations 04/);
+    await db.query("update private.member_email_cadence_event_bindings set kind='foundations_04' where experience_id=$1", [experienceId]);
+    await assert.rejects(record(comp), /registered.*ended Foundations 04/);
+    await register(comp);
+    await assert.rejects(record(comp, comp.auth), /Administrator/);
+    await assert.rejects(db.query("update member_lifecycle set foundations_state='completed' where member_id=$1",[comp.id]), /completed Foundation enrollment/);
+    for (const m of [comp, paid]) {
+      const original = await evidence(m);
+      assert.equal(await record(m), true);
+      assert.equal(await record(m), false);
+      const current = await evidence(m);
+      assert.deepEqual(current, {...original,lifecycle:{...original.lifecycle,foundations_state:"completed"}});
+      assert.equal((await state(m)).program_state,"active");
+      assert.equal(await scalar("select private.ruined_member_circle_is_revealed($1)",[m.id]),true);
+      assert.equal(await scalar("select count(*)::int from foundation_enrollments where member_id=$1",[m.id]),0);
+      assert.equal(await scalar("select count(*)::int from private.foundations_graduation_attestations where member_id=$1 and confirmed_by=$2",[m.id,admin.auth]),1);
+      assert.equal(await scalar("select count(*)::int from operator_audit_events where member_id=$1 and action='foundations.graduation_attested'",[m.id]),1);
+      assert.equal(await scalar("select count(*)::int from member_state_history where member_id=$1 and reason_code='live_cohort_graduation_attested'",[m.id]),2);
+      await assert.rejects(db.query("delete from private.foundations_graduation_attestations where member_id=$1",[m.id]));
+      await assert.rejects(db.query("update member_lifecycle set foundations_state='not_started' where member_id=$1",[m.id]), /cannot regress/);
+    }
+    assert.equal(await scalar("select has_function_privilege('authenticated','private.ruined_attest_foundations_graduation(uuid,uuid,uuid,text)','execute')"),false);
+    assert.equal(await scalar("select has_table_privilege('service_role','private.foundations_graduation_attestations','insert')"),false);
+  });
 });

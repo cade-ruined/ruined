@@ -133,7 +133,7 @@ export function renderCadenceEmail(delivery: Pick<CadenceDelivery,"plan"|"event"
     call_url:copy.callUrl,profile_url:copy.profileUrl,preferences_url:copy.preferencesUrl,
   };
   return {...renderDesign(plan,{subject:copy.subject,heading:copy.heading,body:copy.body,memberName:delivery.memberName,
-    links:[copy.callUrl,copy.profileUrl,copy.preferencesUrl]},sources),to:delivery.email};
+    links:[copy.callUrl,copy.calendarUrl,copy.profileUrl,copy.preferencesUrl].filter(Boolean)},sources),to:delivery.email};
 }
 
 export function cadencePreviewPlan(draft: CadenceDraft,template: ResendEmailTemplate,event: CadencePlan["event"]): CadencePlan {

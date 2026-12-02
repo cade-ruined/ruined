@@ -498,7 +498,7 @@ test("Circle shortcut filters by exact ID and prefills a no-reservation meeting 
     assert.equal(nodes(form, "input").some((node) => attr(node, "name") === "waitlistEnabled"), false);
     assert.ok(input("meetingUrl"));
     assert.match(text(form), /No registration needed/);
-    assert.match(text(form), /sends calendar invitations to this audience/);
+    assert.match(text(form), /Google invitations start seven days before the call/);
     assert.equal(nodes(form, "ol").length, 0, "the draft form does not repeat the entire publishing process");
   }
 });

@@ -51,7 +51,7 @@ export function memberSmsOperationNoticeMinutes(input: {
 /** Pure previews from the delivery renderer. Sample values never reach a queue or provider. */
 export function getMemberSmsTemplatePreviews(_publicOrigin: string, templates: MemberSmsTemplateConfig[] = defaultMemberSmsTemplates()): MemberSmsOperationTemplate[] {
   const variableLabels: Record<string, string> = { call_title: "Call title", call_date_time: "Call date and time",
-    call_time: "Call time", call_link: "Member call-details link", meeting_link: "Google Meet link" };
+    call_time: "Call time", call_link: "Google Meet link", meeting_link: "Google Meet link" };
   // Samples use the same canonical links as delivery; generating them never performs I/O.
   return templates.map(template => {
     const rule = MEMBER_SMS_OPERATION_RULES[template.id];

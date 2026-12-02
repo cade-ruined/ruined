@@ -152,6 +152,8 @@ const migrations = [
   "../db/migrations/20261116174702_timeline_remove_present_impact_requirement.sql",
   "../db/migrations/20261117190000_foundations_schedule_v4.sql",
   "../db/migrations/20261130233000_manual_foundations_badges.sql",
+  "../db/migrations/20261202190000_calendar_invitation_windows.sql",
+  "../db/migrations/20261202200000_foundations_graduation_attestations.sql",
 ];
 
 function migrationBody(migration, migrationName) {

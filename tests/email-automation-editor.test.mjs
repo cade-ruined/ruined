@@ -19,9 +19,9 @@ function compile(path, dependencies = {}) {
 }
 const model = compile("src/lib/communications/member-email-cadence-model.ts");
 const view = compile("src/lib/communications/email-automation-view.ts", { "./member-email-cadence-model": model });
-const copy = compile("src/lib/communications/member-email-cadence-copy.ts", { "./member-email-cadence-model": model });
+const copy = compile("src/lib/communications/member-email-cadence-copy.ts", { "./member-email-cadence-model": model, "@/lib/google/meet-url": compile("src/lib/google/meet-url.ts") });
 const styles = compile("src/components/platform/operatorStyles.ts");
-const event = { id: "call-1", title: "Foundations 01 — November", startsAt: "2026-11-05T22:00:00Z", endsAt: "2026-11-05T23:30:00Z", timeZone: "America/Denver" };
+const event = { meetingUrl: "https://meet.google.com/abc-defg-hij", id: "call-1", title: "Foundations 01 — November", startsAt: "2026-11-05T22:00:00Z", endsAt: "2026-11-05T23:30:00Z", timeZone: "America/Denver" };
 const template = { id: "design-1", version: "v1", name: "Personal note", status: "published", variables: [{ key: "MEMBER_NAME", type: "string", fallbackValue: "Friend" }], fields: [{ key: "heading", label: "Heading", value: "Heading" }, { key: "body", label: "Message", value: "Message" }, { key: "signature", label: "Signature", value: "RU/NED" }] };
 const draft = { scope: "sequence", eventId: event.id, kind: "foundations_01", track: "members", templateId: template.id, templateVersion: template.version, bodyTarget: "copy:body", headingTarget: "copy:heading", bindings: { MEMBER_NAME: { source: "member_name" } }, copy: { signature: "RU/NED" } };
 const nodes = node => node == null || typeof node !== "object" ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];

@@ -36,6 +36,8 @@ export type GoogleCalendarEventTime =
   | GoogleCalendarTimedTime;
 
 export type GoogleCalendarEventDraft = {
+  observedGuestEmails?: string[];
+  beforeGuestWrite?: () => Promise<void>;
   attendees: GoogleCalendarAttendee[];
   description?: string | null;
   end: GoogleCalendarEventTime;
@@ -108,6 +110,7 @@ export type GoogleCalendarEventBody = {
 };
 
 export type GoogleCalendarApiEvent = {
+  attendeesOmitted?: boolean;
   attendees?: Array<{
     displayName?: string;
     email?: string;

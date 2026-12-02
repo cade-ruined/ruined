@@ -6,7 +6,7 @@ import { assertAdminEmailAccess, requireAdminEmailActor } from "./admin-email-re
 import { getResendEmailTemplate } from "./resend-email-service";
 import { CADENCE_KIND_LABELS, cadenceOccurrences, isCadenceKind, isCadenceTrack } from "./member-email-cadence-model";
 import { getMemberEmailCadenceDeliveryConfiguration, assertCadencePayload } from "./member-email-cadence-delivery";
-import { readCadenceEvent, sameCadenceEvent, readCadenceRecipients, cadenceCallReady } from "./member-email-cadence-repository";
+import { readCadenceEvent, readCadenceMeetingUrl, sameCadenceEvent, readCadenceRecipients, cadenceCallReady } from "./member-email-cadence-repository";
 import { listCadenceTemplates, reviewCadenceProviderRecipients } from "./member-email-cadence-provider";
 import { cadencePreviewPlan, renderCadenceEmail, validateCadenceDesign } from "./member-email-cadence-renderer";
 import { cadenceMessageDefaults } from "./member-email-cadence-copy";
@@ -299,7 +299,7 @@ export async function getCadenceManagementDetail(actor:string,scope:unknown,reco
       calls=[{...publicEvent(row!.currentEvent),planId:row!.id,revision:row!.revision,active:row!.active,status:summary.status,
         attention:summary.attention,nextReminder:summary.nextReminder,delivery:summary.delivery}];
       // A changed call must not silently replace the event approved in this saved message.
-      event=normalizedEvent(stored.event);
+      event={...normalizedEvent(stored.event),meetingUrl:await readCadenceMeetingUrl(tx,stored.event.id)};
       if (row!.eventStatus==="published" && !row!.cancelled && Date.parse(row!.currentEvent.startsAt)>Date.now()) actual=normalizedEvent(row!.currentEvent);
     }
     const recipientsChecked=Boolean(actual);
@@ -349,7 +349,7 @@ type ReviewSnapshot={plan:CadencePlan;localAudienceHash:string;planRevision:numb
 function exampleCadenceEvent(draft:CadenceDraft):CadenceEventSnapshot {
   const start=new Date(Date.now()+45*86_400_000);start.setUTCHours(22,0,0,0);
   const privateCall=draft.kind.startsWith("foundations_") || draft.track==="founder_test";
-  return {id:"00000000-0000-4000-8000-000000000001",title:CADENCE_KIND_LABELS[draft.kind],
+  return {id:"00000000-0000-4000-8000-000000000001",title:CADENCE_KIND_LABELS[draft.kind],meetingUrl:"https://meet.google.com/abc-defg-hij",
     startsAt:start.toISOString(),endsAt:new Date(start.getTime()+90*60_000).toISOString(),timeZone:"America/Denver",version:"1",
     visibility:privateCall ? "invite_only" : draft.kind==="circle" ? "circle" : "all_members",
     circle_id:draft.kind==="circle" ? "00000000-0000-4000-8000-000000000002" : null,block_id:null,progression_level_slug:null,
