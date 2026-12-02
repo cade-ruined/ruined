@@ -104,13 +104,11 @@ test("standing founder invitations are call-only and require the current origina
     await db.query("update circle_member_assignments set circle_id=$1", [access.FOUNDERS_CIRCLE_ID]);
   });
 
-  await t.test("revocation, suspension, stale assignment, and unverified identity remove the standing invitation", async () => {
+  await t.test("revocation, suspension, future assignment, and unverified identity remove the standing invitation", async () => {
     for (const [restrict, restore] of [
       ["update platform_role_grants set revoked_at=now() where role_slug='ops_admin'", "update platform_role_grants set revoked_at=null"],
       ["update platform_role_grants set revoked_at=now() where role_slug='member'", "update platform_role_grants set revoked_at=null"],
-      ["update circle_member_assignments set ended_at=now()", "update circle_member_assignments set ended_at=null"],
       ["update circle_member_assignments set assigned_at=now()+interval '1 day'", "update circle_member_assignments set assigned_at=now()-interval '1 day'"],
-      ["update circles set status='archived'", "update circles set status='active'"],
       ["update people set status='inactive'", "update people set status='active'"],
       ["update ruined_members set deleted_at=now()", "update ruined_members set deleted_at=null"],
       ["update platform_users set status='suspended'", "update platform_users set status='active'"],
@@ -166,5 +164,23 @@ test("standing founder invitations are call-only and require the current origina
     before = queries.length;
     assert.equal(await sql.begin(tx => access.memberEligibleForExperience(tx, experiences[2], id(2))), true);
     assert.ok(queries.slice(before).some(query => /for share of member, person, lifecycle, account, member_grant, admin_grant, email_address, assignment, circle/.test(query)));
+  });
+
+  await t.test("founding identity survives Circle transfer and archival without bypassing explicit revocations", async () => {
+    await db.exec("update circle_member_assignments set ended_at=now()");
+    await db.query("insert into circle_member_assignments(member_id,circle_id) values($1,$2)", [id(2), id(4)]);
+    await db.query("update circles set status='archived',ends_at=now()-interval '1 minute' where id=$1", [access.FOUNDERS_CIRCLE_ID]);
+    assert.equal(await access.memberHasStandingFounderInvitation(sql, id(2)), true);
+    assert.deepEqual(await access.getStandingFounderInvitationMemberIds(sql), [id(2)]);
+    for (const experience of experiences) {
+      assert.equal(await access.memberEligibleForExperienceSnapshot(sql, experience, id(2)), true, experience.visibility);
+    }
+    assert.deepEqual(new Set(await access.getEligibleExplicitExperienceInvitationIds(id(3))), new Set([...experiences.map(e => e.id), id(32)]));
+    assert.equal((await db.query("select count(*)::int as total from experience_registrations")).rows[0].total, 0);
+    await db.query("insert into experience_registrations(experience_id,member_id,person_id,status,source) values($1,$2,$3,'cancelled','member')", [experiences[4].id, id(2), id(1)]);
+    assert.equal(await access.memberEligibleForExperienceSnapshot(sql, experiences[4], id(2)), false, "A transferred founder can still opt out of an individual call");
+    assert.equal(await access.memberEligibleForExperienceSnapshot(sql, experiences[2], id(2)), true);
+    await db.exec("update platform_role_grants set revoked_at=now() where role_slug='ops_admin'");
+    assert.equal(await access.memberHasStandingFounderInvitation(sql, id(2)), false, "Historical founding identity does not override revoked administrator access");
   });
 });

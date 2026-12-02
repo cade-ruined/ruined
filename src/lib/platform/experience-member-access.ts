@@ -14,12 +14,14 @@ export type ExperienceMemberAudience = {
   visibility: string;
 };
 
-// This is the original leadership Circle, not the commercial Founding rate.
-// Use its stable identity so changing the Circle's name cannot change access.
+// Historical membership in the original leadership Circle identifies the
+// founding team, independently of its current working Circle or commercial rate.
 export const FOUNDERS_CIRCLE_ID = "e140cf3c-dd56-4164-b7e4-6c97fbd39d3e";
 
 /**
  * The active founding team has a standing invitation to scheduled calls only.
+ * Circle transfers/archival do not revoke founding identity; current roles,
+ * account standing, and per-event opt-outs still control invitation eligibility.
  * This does not grant Circle content, cohort membership, a place, or billing
  * entitlement. Event cancellation/opt-out is checked separately by callers.
  */
@@ -77,12 +79,11 @@ async function standingFounderMembers(
       and email_address.verification_state = 'verified'
     join circle_member_assignments assignment on assignment.member_id = member.id
       and assignment.circle_id = ${FOUNDERS_CIRCLE_ID}::uuid
-      and assignment.ended_at is null and assignment.assigned_at <= statement_timestamp()
-    join circles circle on circle.id = assignment.circle_id and circle.status = 'active'
+      and assignment.assigned_at <= statement_timestamp()
+    join circles circle on circle.id = assignment.circle_id
       and circle.activated_at <= statement_timestamp()
-      and (circle.ends_at is null or circle.ends_at >= statement_timestamp())
     where (${memberId}::uuid is null or member.id = ${memberId}::uuid) and member.deleted_at is null
-    order by member.id
+    order by member.id, assignment.assigned_at, assignment.id
     ${memberId ? tx`limit 1` : tx``}
     ${lockEvidence ? tx`for share of member, person, lifecycle, account, member_grant, admin_grant, email_address, assignment, circle` : tx``}
   `;
