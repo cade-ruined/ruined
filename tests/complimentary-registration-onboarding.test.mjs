@@ -11,6 +11,9 @@ test("complimentary registration reconciles real access without fabricating memb
   await db.exec("create role anon; create role authenticated; create role service_role;");
   const migrations = [...read("scripts/migrate-platform.mjs").matchAll(/"\.\.\/(db\/migrations\/[^\"]+)"/g)].map(match => match[1]);
   for (const path of migrations.filter(path => path !== migration)) await db.exec(read(path));
+  // Exercise a genuinely future release regardless of when this regression is
+  // run; the shipped TIME release date must not become the fixture's clock.
+  await db.exec("update member_practice_releases set release_at=statement_timestamp()+interval '1 year' where course in ('f2','f3','f4','time')");
   const sql = sqlFor(db), load = loader({
     NODE_ENV: "test", DATABASE_URL: "isolated-pglite-no-network", PLATFORM_MODE: "connected",
     MEMBERSHIP_REGISTRATION_TERMS_VERSION: "ruined_registration-v1", MEMBERSHIP_FOUNDATIONS_LAUNCHED: "true",

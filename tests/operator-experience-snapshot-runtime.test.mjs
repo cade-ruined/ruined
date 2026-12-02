@@ -366,9 +366,8 @@ test("Experience page snapshots use read-only PostgreSQL while Calendar changes 
     assert.equal(added, 1);
   });
 
-  await t.test("founder removal and revoked roles invalidate unrelated private invitations and remove guests from the same event", async () => {
+  await t.test("revoked founder roles invalidate unrelated private invitations and remove guests from the same event", async () => {
     for (const change of [
-      "update circle_member_assignments set ended_at=now()",
       `update platform_role_grants set revoked_at=now() where auth_user_id='${ids.auth}' and role_slug='ops_admin'`,
       `update platform_role_grants set revoked_at=now() where auth_user_id='${ids.auth}' and role_slug='member'`,
     ]) {
@@ -402,7 +401,26 @@ test("Experience page snapshots use read-only PostgreSQL while Calendar changes 
     assert.equal(pending.status, "pending_update");
     assert.ok(pending.desired_attendee_revision > original.desired_attendee_revision);
     await calendar.syncOpsExperienceCalendar({ actorAuthUserId: ids.admin, experienceId: ids.event, intent: "sync", requestKey: `standing-circle-ended-${crypto.randomUUID()}` });
-    assert.deepEqual(providerCalls[1].attendees, []);
+    assert.deepEqual(providerCalls[1].attendees.map(attendee => attendee.email), ["member@example.test"], "Archiving a Circle does not revoke a founder's standing invitation");
+  });
+
+  await t.test("transferring founders and archiving their original Circle keeps guests on the same Google events", async () => {
+    for (const visibility of ["circle", "invite_only", "all_members"]) {
+      await standingFounderFixture();
+      await db.query("update experiences set visibility=$1,circle_id=$2,registration_mode='internal'", [visibility, visibility === "circle" ? ids.otherCircle : null]);
+      await calendar.syncOpsExperienceCalendar({ actorAuthUserId: ids.admin, experienceId: ids.event, intent: "create", requestKey: `founder-transfer-before-${crypto.randomUUID()}` });
+      const original = (await db.query("select * from experience_calendar_links where experience_id=$1", [ids.event])).rows[0];
+      await db.query("update circle_member_assignments set ended_at=now() where member_id=$1", [ids.member]);
+      await db.query("insert into circle_member_assignments(member_id,circle_id) values($1,$2)", [ids.member, ids.otherCircle]);
+      await db.query("update circles set status='archived',ends_at=now()-interval '1 minute' where id=$1", [eligibility.FOUNDERS_CIRCLE_ID]);
+      await bridge(db).begin(tx => invalidation.markCalendarAudiencesPendingForMember(tx, { memberId: ids.member }));
+      assert.equal((await record()).calendar.attendeeCount, 1, visibility);
+      await calendar.syncOpsExperienceCalendar({ actorAuthUserId: ids.admin, experienceId: ids.event, intent: "sync", requestKey: `founder-transfer-after-${crypto.randomUUID()}` });
+      assert.equal(providerCalls[1].eventId, original.provider_event_id, "The original event is preserved");
+      assert.deepEqual(providerCalls[1].attendees.map(attendee => attendee.email), ["member@example.test"], visibility);
+      const removals = (await db.query("select count(*)::int as total from experience_calendar_attendee_events where action='remove'")).rows[0].total;
+      assert.equal(removals, 0, "Circle transfers must not schedule cancellation notices for founders");
+    }
   });
 
   await t.test("an empty membership calendar fills the same Google event after Foundations and removes lost eligibility", async () => {
