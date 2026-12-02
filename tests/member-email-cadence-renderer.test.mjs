@@ -18,13 +18,13 @@ const admin = await load("admin-email-model");
 const campaignFooter = await load("resend-email-campaign-footer", { parse5 });
 const templates = await load("resend-email-templates", { parse5, "./admin-email-model": admin, "./resend-email-campaign-footer": campaignFooter });
 const model = await load("member-email-cadence-model");
-const copy = await load("member-email-cadence-copy", { "./member-email-cadence-model": model });
+const copy = await load("member-email-cadence-copy", { "./member-email-cadence-model": model, "@/lib/google/meet-url": await load("../google/meet-url") });
 const renderer = await load("member-email-cadence-renderer", { parse5, "./admin-email-model": admin,
   "./resend-email-templates": templates, "./member-email-cadence-copy": copy });
 const nodes = node => [node, ...(node.childNodes ?? []).flatMap(nodes)];
 const attr = (node, name) => node.attrs?.find(item => item.name === name)?.value;
 const variable = key => ({ key, type: "string", fallback_value: null });
-const event = { id: "call-one", title: "Foundations 01", startsAt: "2026-11-05T22:00:00Z", endsAt: "2026-11-05T23:30:00Z", timeZone: "America/Denver",
+const event = { meetingUrl: "https://meet.google.com/abc-defg-hij", id: "call-one", title: "Foundations 01", startsAt: "2026-11-05T22:00:00Z", endsAt: "2026-11-05T23:30:00Z", timeZone: "America/Denver",
   version: "1", visibility: "invite_only", circle_id: null, block_id: null, progression_level_slug: null, registration_mode: "internal", kind: "weekly_call" };
 function fixture(provider = {}, draft = {}) {
   const template = templates.normalizeResendTemplate({ id: "template-one", name: "Authored Resend design", status: "published", current_version_id: "version-one",
@@ -64,7 +64,7 @@ test("server bindings and body text remain escaped while line breaks and exact U
   assert.match(result.text, /Thursday, November 5/);
   assert.match(result.text, /3:00(?:–4:30)? PM M[ST]/);
   assert.match(result.text, /Four calls/);
-  const expected = new Set(["https://members.example.test/my/experiences#experience-call-one", "https://members.example.test/my", "https://members.example.test/my/account#email-reminders"]);
+  const expected = new Set([event.meetingUrl, "https://members.example.test/my/experiences#experience-call-one", "https://members.example.test/my", "https://members.example.test/my/account#email-reminders"]);
   for (const anchor of all.filter(node => node.tagName === "a")) {
     assert.ok(expected.has(attr(anchor, "href")), `Malformed or nested URL: ${attr(anchor, "href")}`);
     assert.equal(nodes(anchor).slice(1).some(node => node.tagName === "a"), false);
@@ -91,7 +91,7 @@ test("generated links keep readable inline color and wrapping after a mail clien
   const bodyText = node => node.nodeName === "#text" ? node.value : node.tagName === "br" ? "\n" : (node.childNodes ?? []).map(bodyText).join("");
   assert.equal(bodyText(body), approved.body, "approved wording, punctuation, line breaks and displayed URLs are unchanged");
   const links = nodes(body).filter(node => node.tagName === "a");
-  assert.deepEqual(links.map(link => attr(link, "href")), [approved.callUrl, approved.profileUrl, approved.preferencesUrl]);
+  assert.deepEqual(links.map(link => attr(link, "href")), [approved.callUrl, approved.calendarUrl, approved.profileUrl, approved.preferencesUrl]);
   for (const link of links) {
     const styles = Object.fromEntries(attr(link, "style").split(";").filter(Boolean).map(rule => rule.split(":")));
     assert.equal(styles.color, "#ffca2c");

@@ -20,7 +20,7 @@ test("operations previews use the delivery renderer and distinguish fixed copy f
   assert.match(confirmation.timing, new RegExp(`Within ${MEMBER_SMS_AUTOMATION_LOOKBACK_MINUTES} minutes`));
   assert.match(confirmation.timing, /Older consent.*eligible call reminder/);
 
-  const callDetails = { eventId: id(2), title: "Membership call", startsAt: "2030-01-15T19:00:00.000Z", timeZone: "America/Denver" };
+  const callDetails = { meetingUrl: "https://meet.google.com/abc-defg-hij", eventId: id(2), title: "Membership call", startsAt: "2030-01-15T19:00:00.000Z", timeZone: "America/Denver" };
   assert.equal(standard.body, memberSmsReminderBody({ memberId: id(1), reminderKey: "preview:standard-call", kind: "call_reminder", callDetails }, origin));
   assert.equal(foundations.body, memberSmsReminderBody({ memberId: id(1), reminderKey: "preview:foundations-01", kind: "call_reminder", callDetails: {
     ...callDetails, title: "Foundations 01", foundations01: true, meetingUrl: "https://meet.google.com/abc-defg-hij",
@@ -28,8 +28,8 @@ test("operations previews use the delivery renderer and distinguish fixed copy f
   assert.equal(standard.noticeMinutes, MEMBER_SMS_CALL_NOTICE_MINUTES);
   assert.equal(foundations.noticeMinutes, MEMBER_SMS_FOUNDATIONS_01_NOTICE_MINUTES);
   assert.ok([standard, foundations].every(row => row.bodyIsExample && row.variables.length > 0));
-  assert.match(standard.body, /Membership call.*Jan 15.*12:00 PM.*\/my\/experiences/);
-  assert.doesNotMatch(standard.body, /meet\.google\.com/);
+  assert.match(standard.body, /Membership call.*Jan 15.*12:00 PM.*meet\.google\.com/);
+  assert.doesNotMatch(standard.body, /\/my\/experiences/);
   assert.match(foundations.body, /Foundations starts today at 12:00 PM.*meet\.google\.com\/abc-defg-hij/);
   assert.ok(rows.every(row => row.body.includes("STOP") && row.body.includes("HELP") && row.audience && row.trigger));
   assert.match(foundations.trigger, /explicitly assigned.*invite-only.*internal registration/);

@@ -54,7 +54,10 @@ test("one retry-safe provider request creates, updates, or cancels outside its d
   assert.match(repository, /link\.desired_experience_version === input\.reservation\.desiredExperienceVersion/);
   assert.match(repository, /previousAttendees/);
   assert.match(repository, /action: "remove" as const/);
-  assert.doesNotMatch(repository, /desired_attendee_revision = desired_attendee_revision \+ 1/);
+  const invitationWake = repository.match(/const promoted = await tx`([^\x60]+)`/)?.[1];
+  assert.ok(invitationWake);
+  assert.match(invitationWake, /status = 'active'[\s\S]+next_invitation_at <= statement_timestamp\(\)/);
+  assert.doesNotMatch(repository.replace(invitationWake, ""), /desired_attendee_revision = desired_attendee_revision \+ 1/);
 });
 
 test("an interrupted provider attempt is reclaimed without creating a second logical request", () => {
@@ -116,7 +119,7 @@ test("the operator Experience makes publish, sync, open, and cancellation unders
   assert.match(panel, /Open calendar/);
   assert.match(panel, /Send cancellation/);
   assert.match(panel, /Founders are included automatically without taking member places/);
-  assert.match(panel, /Cancelled invitations are excluded/);
+  assert.match(panel, /New Google invitations start seven days before the call/);
   assert.match(panel, /Preview only — no invitations were sent/);
   assert.match(record, /Publish \+ queue invitations/);
   assert.match(record, /id="meeting-setup"/);

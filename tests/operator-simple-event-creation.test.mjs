@@ -108,6 +108,7 @@ test("simple event creation publishes and queues delivery atomically in isolated
     },
   };
   const calendar = await load("src/lib/platform/ops-calendar-repository.ts", {
+    "@/lib/platform/calendar-invitation-pacing": await load("src/lib/platform/calendar-invitation-pacing.ts"),
     ...dependencies,
     "@/lib/google/calendar": { getGoogleCalendarConfigurationStatus: () => config },
     "@/lib/google/calendar-model": await load("src/lib/google/calendar-model.ts"),
@@ -151,7 +152,7 @@ test("simple event creation publishes and queues delivery atomically in isolated
     ${shippedTable(community, "experience_attendance_events")}
     ${appendOnly}
   `);
-  for (const migration of ["20260828_operator_experience_management", "20260829_operator_google_calendar_sync", "20260829_operator_google_calendar_sync_hardening", "20260829_operator_google_calendar_meet_url_constraint", "20260904225258_calendar_durable_reconciliation", "20261008180000_operator_event_meet_links"]) {
+  for (const migration of ["20260828_operator_experience_management", "20260829_operator_google_calendar_sync", "20260829_operator_google_calendar_sync_hardening", "20260829_operator_google_calendar_meet_url_constraint", "20260904225258_calendar_durable_reconciliation", "20261202190000_calendar_invitation_windows", "20261008180000_operator_event_meet_links"]) {
     await db.exec(await source(`db/migrations/${migration}.sql`));
   }
   await db.query("insert into platform_users values ($1,'active'),($2,'active'),($3,'active')", [ids.admin, ids.supporter, ids.guide]);

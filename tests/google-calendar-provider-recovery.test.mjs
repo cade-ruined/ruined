@@ -210,6 +210,30 @@ test("optimistic update retries reread and preserve a newly changed RSVP", async
   assert.equal(remote.attendees[0].responseStatus, "declined");
 });
 
+test("a rolling-window check sends no update for an unchanged guest list and event", async () => {
+  const remote = remoteEvent(draft, { attendees: [{ email: draft.attendees[0].email, responseStatus: "accepted" }] });
+  const { client, calls } = await clientFixture(() => remote);
+  const result = await client.updateGoogleCalendarEvent({ ...draft, eventId: remote.id, requestKey: "new-window-check" });
+  assertReadOnly(calls);
+  assert.equal(result.eventId, remote.id);
+});
+
+test("a changed Google guest list is re-evaluated before any calendar write", async () => {
+  const remote = remoteEvent(draft, { attendees: [{ email: "changed@example.test" }] });
+  const { client, calls } = await clientFixture(() => remote);
+  await assert.rejects(client.updateGoogleCalendarEvent({ ...draft, eventId: remote.id, observedGuestEmails: [] }),
+    (error) => error.name === "GoogleCalendarConflictError");
+  assertReadOnly(calls);
+});
+
+test("a member losing eligibility during the provider read cannot receive a new invite", async () => {
+  const remote = remoteEvent(draft, { attendees: [] });
+  const { client, calls } = await clientFixture(() => remote);
+  await assert.rejects(client.updateGoogleCalendarEvent({ ...draft, eventId: remote.id, observedGuestEmails: [],
+    beforeGuestWrite: async () => { throw new Error("no longer eligible"); } }), /no longer eligible/);
+  assertReadOnly(calls);
+});
+
 test("RSVP changes alone never trigger an invitation rewrite", async () => {
   const remote = remoteEvent(draft, { attendees: [{ email: draft.attendees[0].email, responseStatus: "declined" }] });
   const { client, calls } = await clientFixture(() => remote);

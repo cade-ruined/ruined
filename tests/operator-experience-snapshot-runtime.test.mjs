@@ -92,11 +92,16 @@ test("Experience page snapshots use read-only PostgreSQL while Calendar changes 
     };
   }
   const calendar = await load("src/lib/platform/ops-calendar-repository.ts", {
+    "@/lib/platform/calendar-invitation-pacing": await load("src/lib/platform/calendar-invitation-pacing.ts"),
     "@/lib/database/server": { getApplicationDatabase: () => bridge(db) },
     "@/lib/google/calendar": {
       getGoogleCalendarConfigurationStatus: () => config,
       createGoogleCalendarEvent: provider, updateGoogleCalendarEvent: provider,
       cancelGoogleCalendarEvent: provider, getRuinedOwnedGoogleCalendarEventResult: provider,
+      getRuinedOwnedGoogleCalendarEventSnapshot: async id => {
+        assert.equal(transactionDepth, 0);
+        return { id, status: "confirmed", hangoutLink: "https://meet.google.com/abc-defg-hij", attendees: providerCalls.at(-1)?.attendees ?? [] };
+      },
       GoogleCalendarApiError: class extends Error {}, GoogleCalendarConflictError: class extends Error {},
     },
     "@/lib/google/calendar-model": calendarModel,
@@ -150,7 +155,7 @@ test("Experience page snapshots use read-only PostgreSQL while Calendar changes 
   await installPaidReservationFunction(db);
   await db.exec("alter table member_registration_access add column profile_activated_at timestamptz");
   await installRegistrationProfileReleaseFunction(db);
-  for (const migration of ["20260828_operator_experience_management", "20260829_operator_google_calendar_sync", "20260829_operator_google_calendar_sync_hardening", "20260829_operator_google_calendar_meet_url_constraint", "20260904225258_calendar_durable_reconciliation"]) {
+  for (const migration of ["20260828_operator_experience_management", "20260829_operator_google_calendar_sync", "20260829_operator_google_calendar_sync_hardening", "20260829_operator_google_calendar_meet_url_constraint", "20260904225258_calendar_durable_reconciliation", "20261202190000_calendar_invitation_windows"]) {
     await db.exec(await source(`db/migrations/${migration}.sql`));
   }
   async function reset() {
@@ -169,6 +174,7 @@ test("Experience page snapshots use read-only PostgreSQL while Calendar changes 
     await db.query("insert into circle_member_assignments(member_id,circle_id) values ($1,$2)", [ids.member, ids.circle]);
     await db.query("insert into block_circle_assignments(circle_id,block_id) values ($1,$2)", [ids.circle, ids.block]);
     await db.query("insert into experiences(id,slug,kind,title,starts_at,ends_at,visibility,circle_id,status,published_at) values ($1,'circle-meeting','circle_meeting','Circle Meeting',now()+interval '1 day',now()+interval '1 day 1 hour','circle',$2,'published',now())", [ids.event, ids.circle]);
+    await db.query("insert into integration_entity_links(provider,local_entity_type,local_entity_id,external_entity_type,external_entity_id,livemode,metadata) values ('google','experience',$1,'meet_space','fixture',false,$2::jsonb) on conflict(provider,local_entity_type,local_entity_id,external_entity_type,livemode) do update set metadata=excluded.metadata", [ids.event, JSON.stringify({source:"operator_event",meetingUri:"https://meet.google.com/abc-defg-hij"})]);
     config.ready = true; queries.length = 0; providerCalls.length = 0;
   }
   const record = () => repository.getOpsExperienceRecord(ids.admin, ids.event);

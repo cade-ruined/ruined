@@ -172,7 +172,7 @@ test("existing deep links select the correct view or guarded dialog without a re
 
 test("Calendar states keep queue, retry, binding, failure and archived cancellation truthful", () => {
   const queued = panel({ status: "pending_create" }, { experienceState: "published" });
-  assert.match(text(queued), /Invitation queued/); assert.match(text(queued), /Refresh status/);
+  assert.match(text(queued), /Calendar sync queued/); assert.match(text(queued), /Refresh status/);
   assert.equal(elements(queued).some((node) => node.tagName === "button" && text(node) === "Send invitations"), false);
   const options = elements(queued).find((node) => node.tagName === "dialog");
   assert.match(text(options), /Retry invitations/);

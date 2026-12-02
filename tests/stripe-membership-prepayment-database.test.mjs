@@ -18,6 +18,7 @@ test('prepaid schedules, paid proofs, activation and full-refund release use the
   const sql=sqlFor(db),tx=callback=>db.transaction(engine=>callback(sqlFor(engine)));
   const commercial=await load('src/lib/membership/commercial-repository.ts',{'@/lib/database/server':{getApplicationDatabase:()=>sql}});
   const calendar=await load('src/lib/platform/ops-calendar-repository.ts',{
+    "@/lib/platform/calendar-invitation-pacing": await load("src/lib/platform/calendar-invitation-pacing.ts"),
     'node:crypto':{createHash,randomUUID},'@/lib/database/server':{getApplicationDatabase:()=>sql},
     '@/lib/google/calendar':{getGoogleCalendarConfigurationStatus:()=>({ready:true,organizerEmail:'connect@example.test',calendarId:'primary'}),
       createGoogleCalendarEvent:()=>assert.fail('Refund invalidation cannot call Google'),updateGoogleCalendarEvent:()=>assert.fail('Refund invalidation cannot call Google'),cancelGoogleCalendarEvent:()=>assert.fail('Refund invalidation cannot call Google')},

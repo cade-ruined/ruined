@@ -16,23 +16,24 @@ function compile(path, dependency = noDependency, fetch = () => { throw Error("U
 }
 const management = compile("src/lib/communications/member-email-cadence-management.ts");
 const model = compile("src/lib/communications/member-email-cadence-model.ts");
-const copy = compile("src/lib/communications/member-email-cadence-copy.ts", name => { assert.equal(name, "./member-email-cadence-model"); return model; });
+const meet = compile("src/lib/google/meet-url.ts");
+const copy = compile("src/lib/communications/member-email-cadence-copy.ts", name => { if (name === "@/lib/google/meet-url") return meet; assert.equal(name, "./member-email-cadence-model"); return model; });
 const automationView = compile("src/lib/communications/email-automation-view.ts", name => { assert.equal(name, "./member-email-cadence-model"); return model; });
 const manualCopy = compile("src/lib/communications/cade-communications.ts");
 const catalog = compile("src/lib/communications/communications-catalog.ts", name => ({ "./member-email-cadence-model": model, "./email-automation-view": automationView, "./cade-communications": manualCopy })[name] ?? noDependency(name));
 const navigation = compile("src/lib/communications/email-automation-navigation.ts", name => ({ "./member-email-cadence-model": model, "./email-automation-view": automationView })[name] ?? noDependency(name));
 const styles = compile("src/components/platform/operatorStyles.ts");
 const smsOneOffModel = compile("src/lib/communications/member-sms-one-off-model.ts");
-const smsModel = compile("src/lib/communications/member-sms-model.ts", name => ({ "./member-sms-one-off-model": smsOneOffModel })[name] ?? noDependency(name));
+const smsModel = compile("src/lib/communications/member-sms-model.ts", name => ({ "@/lib/google/meet-url": meet, "./member-sms-one-off-model": smsOneOffModel })[name] ?? noDependency(name));
 const smsAutomationModel = compile("src/lib/communications/member-sms-automation-model.ts");
-const smsTemplateModel = compile("src/lib/communications/member-sms-template-model.ts", name => ({ "./member-sms-model": smsModel })[name] ?? noDependency(name));
+const smsTemplateModel = compile("src/lib/communications/member-sms-template-model.ts", name => ({ "@/lib/google/meet-url": meet, "./member-sms-model": smsModel })[name] ?? noDependency(name));
 const smsOperationsModel = compile("src/lib/communications/member-sms-operations-model.ts", name => ({ "./member-sms-model": smsModel, "./member-sms-automation-model": smsAutomationModel, "./member-sms-template-model": smsTemplateModel })[name] ?? noDependency(name));
 const SMS_API = "/api/ops/messages/texts";
 const smsOverview = { generatedAt: "2026-11-02T19:00:00Z", automation: { enabled: true, transportEnabled: true, automationEnabled: true, ready: true, callReady: true, warnings: [], activatedAt: "2026-11-01T00:00:00Z", state: "enabled", missing: [], schedule: "*/5 * * * *", batchSize: 100 }, templates: smsOperationsModel.getMemberSmsTemplatePreviews("https://members.example.test"), communications: [], upcoming: { items: [], horizonEnd: "2026-11-16T19:00:00Z", truncated: false, label: "Current eligibility forecast.", currentOptIns: 7, eligibleOptIns: 5 }, history: { items: [], nextCursor: null }, jobs: { items: [], truncated: false } };
 const nodes = node => node == null || typeof node !== "object" ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
 const text = node => node == null || typeof node === "boolean" ? "" : Array.isArray(node) ? node.map(text).join("") : typeof node === "object" ? text(node.props?.children) : String(node);
 const API = "/api/ops/emails/automations";
-const event = { id: "event-1", title: "November Foundations 01", startsAt: "2026-11-05T22:00:00Z", endsAt: "2026-11-05T23:30:00Z", timeZone: "America/Denver" };
+const event = { meetingUrl: "https://meet.google.com/abc-defg-hij", id: "event-1", title: "November Foundations 01", startsAt: "2026-11-05T22:00:00Z", endsAt: "2026-11-05T23:30:00Z", timeZone: "America/Denver" };
 const template = {
   id: "template-1", version: "published-version", name: "Personal note", status: "published", hasUnpublishedVersions: false,
   html: '<html><head></head><body><h1>Saved heading</h1><p>Hi there,</p><p>Saved message</p><p>Your name</p><footer><a href="mailto:hello@example.test">hello@example.test</a></footer></body></html>', text: null, subject: "Saved subject", from: "Ruined <hello@example.test>", replyTo: [],

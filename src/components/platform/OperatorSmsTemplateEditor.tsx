@@ -12,7 +12,7 @@ const API = "/api/ops/messages/texts/templates";
 type Edit = { id: MemberSmsTemplateId; body: string; enabled: boolean; noticeMinutes: number | null; revision: number };
 type Review = { template: MemberSmsTemplateView; preview: string; reviewDigest: string; input: Edit };
 type Props = { templateId: MemberSmsTemplateId; preview?: boolean; onClose: () => void; onSaved: () => void; onBusyChange?: (busy: boolean) => void };
-const tokenLabels: Record<string, string> = { call_title: "Call title", call_date_time: "Call date and time", call_time: "Call time only", call_link: "Call details link", meeting_link: "Google Meet link" };
+const tokenLabels: Record<string, string> = { call_title: "Call title", call_date_time: "Call date and time", call_time: "Call time only", call_link: "Google Meet link", meeting_link: "Google Meet link" };
 class TemplateHttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 async function readResponse<T>(response: Response): Promise<T> {
   const result = await response.json().catch(() => null) as (T & { error?: string }) | null;

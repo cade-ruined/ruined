@@ -28,8 +28,8 @@ function statusCopy(calendar: OpsExperienceCalendarState) {
   if (calendar.bindingRequired) return "Verify delivery mode";
   if (calendar.automaticDeliveryPaused) return "Review past event";
   switch (calendar.status) {
-    case "synced": return "Invitations are current";
-    case "pending_create": return "Invitation queued";
+    case "synced": return "Google event synced";
+    case "pending_create": return "Calendar sync queued";
     case "pending_update": return "Update queued";
     case "pending_cancel": return "Cancellation queued";
     case "failed": return "Needs attention";
@@ -115,7 +115,7 @@ export default function OperatorExperienceCalendar({
       });
       const result = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(result.error || "Calendar invitations could not be sent.");
-      setMessage(intent === "cancel" ? "Cancellation sent." : "Calendar invitations sent.");
+      setMessage(intent === "cancel" ? "Cancellation sent." : "Calendar sync complete.");
       router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Calendar invitations could not be sent.");
@@ -199,9 +199,9 @@ export default function OperatorExperienceCalendar({
         <div className="space-y-3 pt-2">
           {children}
           {experienceState === "published" && isQueued && !calendar.automaticDeliveryPaused ? <button className={OPERATOR_BUTTON_CLASS} disabled={!canSend || pending} onClick={() => sync(intentFor(calendar))} type="button">{pending ? "Sending" : "Retry invitations"}</button> : null}
-          <p className="text-xs leading-relaxed text-[color:var(--operator-muted)]">Google Calendar invites the selected audience and the Founders Circle. Founders are included automatically without taking member places. Cancelled invitations are excluded.</p>
+          <p className="text-xs leading-relaxed text-[color:var(--operator-muted)]">New Google invitations start seven days before the call. Founders are included automatically without taking member places. Existing guests receive changes to their event.</p>
           {calendar.organizerEmail ? <p className="text-xs text-[color:var(--operator-muted)]">Organizer: {calendar.organizerEmail}</p> : null}
-          {lastSynced ? <p className="text-xs text-[color:var(--operator-muted)]">Last sent {lastSynced}</p> : null}
+          {lastSynced ? <p className="text-xs text-[color:var(--operator-muted)]">Last synced {lastSynced}</p> : null}
         </div>
           {message ? <p className={`text-sm ${messageIsError ? "text-[var(--operator-danger)]" : "text-[color:var(--operator-muted)]"}`} role={messageIsError ? "alert" : "status"}>{message}</p> : null}
         </div>

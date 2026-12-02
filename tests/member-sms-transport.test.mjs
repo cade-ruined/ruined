@@ -238,11 +238,11 @@ test("private SMS ledger gates exact consent, idempotent delivery, STOP, and amb
   });
   await t.test("call details carry title, named timezone, calendar destination and per-attempt callback", async () => {
     const m = await member(); await consent(m);
-    const result = await service.sendMemberSmsReminder({ ...m, callDetails: { eventId: id(800), title: "Foundations", startsAt: "2026-11-05T22:00:00Z", timeZone: "America/Denver" } });
+    const result = await service.sendMemberSmsReminder({ ...m, callDetails: { meetingUrl: "https://meet.google.com/abc-defg-hij", eventId: id(800), title: "Foundations", startsAt: "2026-11-05T22:00:00Z", timeZone: "America/Denver" } });
     assert.equal(result.status, "accepted");
     const payload = calls.at(-1);
     assert.match(payload.body, /Foundations starts Thu, Nov 5, 3:00 PM MST/);
-    assert.match(payload.body, /https:\/\/members\.theruinedproject\.com\/my\/experiences/);
+    assert.match(payload.body, /https:\/\/meet\.google\.com\/abc-defg-hij/);
     assert.equal(payload.statusCallback, `https://members.theruinedproject.com/api/twilio/status?attempt=${result.attemptId}`);
   });
   await t.test("private transport tables enable RLS and reject browser roles", async () => {

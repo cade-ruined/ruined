@@ -270,7 +270,7 @@ test("durable SMS automation exercises current calendar access and no-retry beha
     const result = await automation.runMemberSmsAutomation();
     assert.equal(result.accepted, 1); assert.equal(result.confirmationsAccepted, 1); assert.equal(sends.length, 2);
     assert.match(sends[0].body, /You opted in/);
-    assert.match(sends[1].body, /TIME \/ SEE starts/); assert.match(sends[1].body, /\/my\/experiences/);
+    assert.match(sends[1].body, /TIME \/ SEE starts/); assert.match(sends[1].body, /https:\/\/meet\.google\.com\/abc-defg-hij/); assert.doesNotMatch(sends[1].body, /\/my\/experiences/);
     assert.match(sends[1].body, /M[SD]T/);
     assert.equal((await automation.runMemberSmsAutomation()).processed, 0);
   });

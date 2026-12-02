@@ -85,8 +85,15 @@ test("durable Calendar reconciliation uses real PostgreSQL and mocked providers 
     updateGoogleCalendarEvent: (input) => provider("update", input),
     cancelGoogleCalendarEvent: (input) => provider("cancel", input),
     getRuinedOwnedGoogleCalendarEventResult: (input) => provider("verify", input),
+    getRuinedOwnedGoogleCalendarEventSnapshot: async id => {
+      assert.equal(transactionDepth, 0);
+      const event = remote.get(id);
+      if (!event) throw new ApiError(404);
+      return { id, status: "confirmed", attendees: event.attendees, hangoutLink: event.result.meetUrl };
+    },
   };
   const repo = await load("src/lib/platform/ops-calendar-repository.ts", {
+    "@/lib/platform/calendar-invitation-pacing": await load("src/lib/platform/calendar-invitation-pacing.ts"),
     "@/lib/database/server": { getApplicationDatabase: () => bridge(db) }, "@/lib/google/calendar": api,
     "@/lib/google/calendar-model": model, "@/lib/google/communications": { googleCommunicationLivemode: () => mode },
     "@/lib/platform/ops-operating-repository": { OpsOperatingRepositoryError: RepositoryError }, "@/lib/site": { SITE_URL: "https://example.test" },
@@ -147,13 +154,80 @@ test("durable Calendar reconciliation uses real PostgreSQL and mocked providers 
     `);
     await installOperatorFundingFunctions(db);
     await installCircleRevealFunction(db);
-    for (const migration of ["20260829_operator_google_calendar_sync", "20260829_operator_google_calendar_sync_hardening", "20260829_operator_google_calendar_meet_url_constraint", "20260904225258_calendar_durable_reconciliation"]) {
+    for (const migration of ["20260829_operator_google_calendar_sync", "20260829_operator_google_calendar_sync_hardening", "20260829_operator_google_calendar_meet_url_constraint", "20260904225258_calendar_durable_reconciliation", "20261202190000_calendar_invitation_windows"]) {
       await db.exec(await source(`db/migrations/${migration}.sql`));
     }
     await t.test("publish persists a first invite; worker succeeds without any browser request and does not resend", async () => {
       await reset(); assert.equal((await link()).status, "pending_create");
       assert.equal((await run()).processed, 1); assert.equal((await link()).status, "active");
       assert.equal((await run()).processed, 0); assert.deepEqual(calls, ["create"]);
+    });
+    await t.test("existing active events wake on their own Denver date across daylight saving transitions", async () => {
+      const migration = await source("db/migrations/20261202190000_calendar_invitation_windows.sql");
+      for (const [startsAt, expectedUtc] of [
+        ["2099-03-10 15:00 America/Denver", "2099-03-03T22:00:00.000Z"],
+        ["2099-11-03 15:00 America/Denver", "2099-10-27T21:00:00.000Z"],
+      ]) {
+        await reset(); await run();
+        await db.query("update experiences set starts_at=$1::timestamptz, ends_at=$1::timestamptz+interval '1 hour'", [startsAt]);
+        await db.exec(migration);
+        const scheduled = await link();
+        assert.equal(scheduled.status, "active");
+        assert.equal(new Date(scheduled.next_invitation_at).toISOString(), expectedUtc);
+        assert.equal((await run()).claimed, 0);
+        assert.deepEqual(calls, ["create"]);
+      }
+    });
+    await t.test("a due window is consumed once even if a worker has cached its candidate", async () => {
+      await reset(); await run();
+      const oldLink = await link();
+      await db.exec("update experience_calendar_links set next_invitation_at=now()-interval '1 minute', version=version+1");
+      const candidate = (await repo.getPendingCalendarReconciliations(1))[0];
+      assert.equal(candidate.experience_id, event);
+      await repo.reconcilePendingExperienceCalendar(candidate);
+      assert.equal(await repo.reconcilePendingExperienceCalendar(candidate), false);
+      assert.equal((await run()).claimed, 0);
+      const finished = await link();
+      assert.equal(finished.provider_event_id, oldLink.provider_event_id);
+      assert.equal(finished.status, "active");
+      assert.equal(finished.next_invitation_at, null);
+    });
+    await t.test("a call starting before the next cron tick invites as soon as its generated Meet is ready", async () => {
+      await reset();
+      const guest = crypto.randomUUID();
+      await db.exec("update experiences set starts_at=now()+interval '3 minutes',ends_at=now()+interval '1 hour'");
+      await db.query("insert into people values ($1,'active')", [guest]);
+      await db.query("insert into person_email_addresses values ($1,'short@example.test',true,null,'verified')", [guest]);
+      await db.query("insert into experience_registrations values ($1,$2,$3,null,'registered')", [crypto.randomUUID(), event, guest]);
+      assert.equal((await run()).processed, 1);
+      assert.deepEqual(calls, ["create", "update"]);
+      const saved = await link();
+      assert.deepEqual(remote.get(saved.provider_event_id).attendees.map(x=>x.email), ["short@example.test"]);
+      assert.equal(saved.next_invitation_at, null);
+      assert.equal((await run()).claimed, 0);
+    });
+    await t.test("year-ahead publication creates only the organizer event, then invites once inside the window", async () => {
+      await reset();
+      const futureGuest = crypto.randomUUID();
+      await db.exec("update experiences set starts_at=now()+interval '4 months',ends_at=now()+interval '4 months 1 hour'");
+      await db.query("insert into people values ($1,'active')", [futureGuest]);
+      await db.query("insert into person_email_addresses values ($1,'member@example.test',true,null,'verified')", [futureGuest]);
+      await db.query("insert into experience_registrations values ($1,$2,$3,null,'registered')", [crypto.randomUUID(),event,futureGuest]);
+      await run();
+      let saved = await link();
+      assert.ok(saved.next_invitation_at);
+      assert.equal(remote.get(saved.provider_event_id).attendees.length, 0);
+      await db.exec("update experiences set starts_at=now()+interval '2 days',ends_at=now()+interval '2 days 1 hour',version=version+1");
+      await mark("experience");
+      await run();
+      saved = await link();
+      assert.deepEqual(remote.get(saved.provider_event_id).attendees.map(guest=>guest.email), ["member@example.test"]);
+      assert.equal(saved.next_invitation_at,null);
+      // Rescheduling out of the invitation window must retain a guest who already received it.
+      await db.exec("update experiences set starts_at=now()+interval '3 months',ends_at=now()+interval '3 months 1 hour',version=version+1");
+      await mark("experience"); await run();
+      assert.deepEqual(remote.get(saved.provider_event_id).attendees.map(guest=>guest.email), ["member@example.test"]);
+      assert.equal((await run()).processed, 0);
     });
     await t.test("simple creation requires an actual eligible verified recipient in its selected audience", async () => {
       await reset(false);

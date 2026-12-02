@@ -429,6 +429,7 @@ export async function createGoogleCalendarEvent(
   }
 
   if (!event) try {
+    await input.beforeGuestWrite?.();
     event = await calendarRequest<GoogleCalendarApiEvent>(configuration, {
       data: body,
       method: "POST",
@@ -501,7 +502,8 @@ export async function updateGoogleCalendarEvent(
     );
 
     if (
-      googleCalendarEventMatchesAppliedUpdate(current, body)
+      googleCalendarEventMatchesBody(current, body)
+      && !current.attendeesOmitted
       && !needsMeetRequest
     ) {
       const settled = input.meetingUrl ? current : await waitForGoogleMeet(configuration, current);
@@ -511,9 +513,23 @@ export async function updateGoogleCalendarEvent(
         input.meetingUrl,
       );
     }
-    if (!current.etag) throw new GoogleCalendarConflictError();
+    if (current.attendeesOmitted || !current.etag) throw new GoogleCalendarConflictError();
+    if (input.observedGuestEmails) {
+      const actual = (current.attendees ?? []).map(guest => guest.email?.trim().toLowerCase() ?? "").sort();
+      const observed = [...input.observedGuestEmails].sort();
+      if (actual.length !== observed.length || actual.some((email, index) => email !== observed[index])) {
+        throw new GoogleCalendarConflictError();
+      }
+    }
+
+    // If the conference disappeared after reservation, regenerate it on the
+    // next pass before issuing invitations with a missing destination.
+    if (input.beforeGuestWrite && !input.meetingUrl && !googleCalendarMeetUrl(current)) {
+      throw new GoogleCalendarConflictError();
+    }
 
     try {
+      await input.beforeGuestWrite?.();
       let event = await calendarRequest<GoogleCalendarApiEvent>(configuration, {
         data: body,
         headers: { "If-Match": current.etag },

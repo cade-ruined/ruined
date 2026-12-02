@@ -1,4 +1,5 @@
 import "server-only";
+import { canonicalCallMeetUrl } from "@/lib/google/meet-url";
 
 import { createHash } from "node:crypto";
 import type { TransactionSql } from "postgres";
@@ -59,11 +60,11 @@ function callDetails(event: Event): MemberSmsOperationCall {
 }
 function reminder(memberId: string, consentId: string, event?: Event): MemberSmsReminder | null {
   if (!event) return { memberId, kind: "opt_in_confirmation", expectedConsentId: consentId, reminderKey: `consent:${consentId}` };
-  const meetingUrl = event.meetings?.map(metadata => googleCommunicationUrlFromMetadata("meet", metadata)).find(Boolean);
+  const meetingUrl = event.meetings?.map(metadata => canonicalCallMeetUrl(googleCommunicationUrlFromMetadata("meet", metadata))).find(Boolean);
   // The worker rejects a Foundations binding whose audience no longer matches.
   if (!meetingUrl || (event.foundations01 && (event.visibility !== "invite_only" || event.registration_mode !== "internal"))) return null;
   return { memberId, kind: "call_reminder", expectedConsentId: consentId, reminderKey: memberSmsCallReminderKey(event.id, event.startsAt, event.templateId === "day_before" ? "day_before" : undefined),
-    callDetails: { ...callDetails(event), ...(event.foundations01 ? { meetingUrl } : {}) } };
+    callDetails: { ...callDetails(event), meetingUrl } };
 }
 async function readMembers(tx: TransactionSql): Promise<Member[]> {
   return tx<Member[]>`select member.id as "memberId",member.person_id as "personId",

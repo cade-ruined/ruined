@@ -8,6 +8,7 @@ function load(name) {
   const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const compiled = { exports: {} };
   new Function("require", "module", "exports", output)((dependency) => {
+    if (dependency === "@/lib/google/meet-url") return load("../google/meet-url");
     assert.equal(dependency, "./member-email-cadence-model");
     return load("member-email-cadence-model");
   }, compiled, compiled.exports);
@@ -15,7 +16,7 @@ function load(name) {
 }
 const model = load("member-email-cadence-model");
 const { cadenceCopy, cadenceMessageDefaults } = load("member-email-cadence-copy");
-const event = { id: "call-01", title: "Foundations 01", startsAt: "2026-11-05T22:00:00.000Z", endsAt: "2026-11-05T23:30:00.000Z", timeZone: "America/Denver" };
+const event = { meetingUrl: "https://meet.google.com/abc-defg-hij", id: "call-01", title: "Foundations 01", startsAt: "2026-11-05T22:00:00.000Z", endsAt: "2026-11-05T23:30:00.000Z", timeZone: "America/Denver" };
 const configuration = { enabled: true, ready: true, activatedAt: "2026-10-12T18:00:00.000Z" };
 const occurrences = (override = {}, kind = "foundations_01", track = "members") => model.cadenceOccurrences({ ...event, ...override }, kind, track);
 const copy = (override = {}) => cadenceCopy({ event, kind: "foundations_01", track: "members", stage: "day_before", memberName: "Jamie", siteUrl: "https://members.example.test", ...override });
@@ -128,12 +129,26 @@ test("copy uses the actual event title, date, duration, named timezone and exist
   assert.equal(result.subject, "Your Circle meets tomorrow.");
   assert.match(result.body, /Thursday, November 12/);
   assert.match(result.body, /4:15–5:00 PM MT/);
-  assert.equal(result.callUrl, "https://members.example.test/my/experiences#experience-circle%20%2F%202");
+  assert.equal(result.callUrl, event.meetingUrl);
+  assert.equal(result.calendarUrl, "https://members.example.test/my/experiences#experience-circle%20%2F%202");
   assert.equal(result.profileUrl, "https://members.example.test/my");
   assert.equal(result.preferencesUrl, "https://members.example.test/my/account#email-reminders");
   assert.match(result.body, /Manage your email reminders in your account:/);
   assert.match(result.body, /^Jamie,/);
   assert.equal(result.body.match(/After the fear\./g).length, 1);
+});
+
+test("call reminders distinguish the direct meeting from calendar navigation and hold an invalid link", () => {
+  for (const kind of ["circle", "membership", "foundations_03"]) {
+    const valid = copy({kind, event:{...event,meetingUrl:event.meetingUrl + "?authuser=2"}});
+    assert.equal(valid.callUrl,event.meetingUrl);
+    assert.ok(valid.body.includes("JOIN HERE: " + event.meetingUrl));
+    for (const meetingUrl of [null, "https://members.example.test/my/experiences", "https://meet.google.com/landing"]) {
+      const held = copy({kind,event:{...event,meetingUrl}});
+      assert.equal(held.callUrl,""); assert.match(held.body,/Meeting link pending/);
+      assert.doesNotMatch(held.body,/JOIN HERE:/); assert.ok(held.body.includes("View calendar:"));
+    }
+  }
 });
 
 test("day-of subject is Today, with Coming up when an early call’s offset is on the preceding date", () => {

@@ -34,7 +34,7 @@ function sqlBridge(engine) {
 }
 const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
 const frozenPayload = email => ({ from: "Ruined <connect@example.test>", to: email,
-  replyTo: ["connect@example.test"], subject: "Tomorrow: SEE.", html: "<p>Your call is tomorrow.</p>", text: "Your call is tomorrow." });
+  replyTo: ["connect@example.test"], subject: "Tomorrow: SEE.", html: '<a href="https://meet.google.com/abc-defg-hij">Join</a>', text: "Join https://meet.google.com/abc-defg-hij" });
 
 async function fixture(t) {
   const db = new PGlite(); t.after(() => db.close());
@@ -494,6 +494,14 @@ test("cadence repository uses canonical access, exact current consent and durabl
       await f.repo.completeCadenceDelivery(tx, delivery.id, "mock-accepted");
     });
     assert.equal((await f.state())[0].status, "sent"); assert.equal(await f.repo.claimCadenceDelivery(randomUUID()), null);
+  });
+  await t.test("an uncertain delivery with a replaced Meet link is held before any replay", async () => {
+    await f.reset(); const { m, e } = await f.setup(); await f.enqueue(); const current = await f.claim();
+    await f.repo.withCadenceDelivery(current.claim, current.lease, tx => f.repo.freezeCadenceDelivery(tx, current.claim.id, frozenPayload(m.email)));
+    await f.db.query("update integration_entity_links set metadata=$2 where local_entity_id=$1", [e.id, JSON.stringify({meetingUri:"https://meet.google.com/new-site-url"})]);
+    const result = await f.repo.withCadenceDelivery(current.claim, current.lease, () => assert.fail("stale meeting link replayed"));
+    assert.equal(result.kind, "manualReview");
+    assert.equal((await f.state())[0].last_error, "meeting_link_changed");
   });
   await t.test("withdrawal, destination changes, pause and rescheduling cancel fresh deliveries and hold uncertain ones", async () => {
     for (const attempted of [false, true]) for (const change of [

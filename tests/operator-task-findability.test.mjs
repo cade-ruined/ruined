@@ -111,7 +111,7 @@ test("Experiences keeps creation one click away in a closed modal without an alw
   assert.ok(elements(dialog).includes(byId(tree, "new-experience")));
   assert.equal(all.filter((node) => node.tagName === "form").length, 1);
   assert.ok(all.some((node) => node.tagName === "input" && attr(node, "type") === "search"));
-  assert.match(text(tree), /Creates the event and sends calendar invitations to this audience/);
+  assert.match(text(tree), /Google invitations start seven days before the call/);
   assert.ok(elements(dialog).some((node) => node.tagName === "input" && attr(node, "name") === "meetingUrl"));
   assert.ok(elements(dialog).some((node) => node.tagName === "button" && text(node) === "Create event"));
   assert.ok(elements(dialog).some((node) => node.tagName === "button" && text(node) === "Advanced event setup"));

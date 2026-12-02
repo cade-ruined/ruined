@@ -10,11 +10,12 @@ import {
   createGoogleCalendarEvent,
   getGoogleCalendarConfigurationStatus,
   getRuinedOwnedGoogleCalendarEventResult,
+  getRuinedOwnedGoogleCalendarEventSnapshot,
   GoogleCalendarApiError,
   GoogleCalendarConflictError,
   updateGoogleCalendarEvent,
 } from "@/lib/google/calendar";
-import { googleCalendarEventIdForRequestKey, normalizeGoogleCalendarMeetingUrl, type GoogleCalendarEventResult } from "@/lib/google/calendar-model";
+import { googleCalendarEventIdForRequestKey, googleCalendarMeetUrl, normalizeGoogleCalendarMeetingUrl, type GoogleCalendarEventResult } from "@/lib/google/calendar-model";
 import { googleCommunicationLivemode } from "@/lib/google/communications";
 import type { OpsExperienceCalendarState } from "@/lib/platform/ops-experience-model";
 import { OpsOperatingRepositoryError } from "@/lib/platform/ops-operating-repository";
@@ -23,6 +24,7 @@ import {
   memberEligibleForExperience,
   memberEligibleForExperienceSnapshot,
 } from "@/lib/platform/experience-member-access";
+import { paceCalendarInvitationAdditions } from "@/lib/platform/calendar-invitation-pacing";
 import { SITE_URL } from "@/lib/site";
 
 const UUID_PATTERN =
@@ -43,6 +45,7 @@ type CalendarExperience = {
   meeting_url?: string | null;
   registration_mode: string;
   starts_at: Date | string;
+  invitation_opens_at: Date | string;
   state: string;
   summary: string | null;
   timezone: string;
@@ -84,6 +87,8 @@ type CalendarLinkRow = {
 };
 
 type CalendarSnapshot = {
+  nextInvitationAt?: string | null;
+  awaitingGeneratedMeet?: boolean;
   attendees: CalendarAttendee[];
   description: string | null;
   end: string;
@@ -109,6 +114,7 @@ type ReservedSync = {
   desiredAttendeeRevision: number;
   desiredExperienceVersion: number;
   expectedEtag: string | null;
+  observedGuestEmails?: string[];
   providerEventId: string | null;
   providerRequestKey: string;
   previousAttendees: CalendarAttendee[];
@@ -286,6 +292,7 @@ async function getCalendarExperience(
           summary,
           details,
           starts_at,
+          ((starts_at at time zone 'America/Denver') - interval '7 days') at time zone 'America/Denver' as invitation_opens_at,
           coalesce(ends_at, starts_at + interval '1 hour') as ends_at,
           timezone,
           location_label,
@@ -307,6 +314,7 @@ async function getCalendarExperience(
           summary,
           details,
           starts_at,
+          ((starts_at at time zone 'America/Denver') - interval '7 days') at time zone 'America/Denver' as invitation_opens_at,
           coalesce(ends_at, starts_at + interval '1 hour') as ends_at,
           timezone,
           location_label,
@@ -778,6 +786,8 @@ async function recoverStaleCalendarReservation(
     experienceId: string;
     intent: CalendarIntent;
     link: CalendarLinkRow;
+    freshSnapshot: CalendarSnapshot;
+    observedGuestEmails?: string[];
   },
 ): Promise<ReservedSync | null> {
   if (!input.link.current_sync_request_id) return null;
@@ -840,6 +850,8 @@ async function recoverStaleCalendarReservation(
   // deterministic event ID; never retry a create just to cancel it afterward.
   if (
     (input.actorKind === "worker" && input.intent === "cancel" && request.action !== "cancel")
+    || (request.action !== "cancel" && JSON.stringify(request.event_snapshot.attendees.map(person => person.email))
+      !== JSON.stringify(input.freshSnapshot.attendees.map(person => person.email)))
     || input.link.desired_experience_version !== request.desired_experience_version
     || input.link.desired_attendee_revision !== request.desired_attendee_revision
   ) {
@@ -923,7 +935,8 @@ async function recoverStaleCalendarReservation(
     )
   `;
 
-  const snapshot = recoverableSnapshot(request.event_snapshot);
+  const snapshot = { ...recoverableSnapshot(request.event_snapshot), nextInvitationAt: input.freshSnapshot.nextInvitationAt,
+    awaitingGeneratedMeet: input.freshSnapshot.awaitingGeneratedMeet };
   await tx`
     update experience_calendar_links
     set reconcile_attempt_count = reconcile_attempt_count + 1,
@@ -945,6 +958,7 @@ async function recoverStaleCalendarReservation(
     desiredAttendeeRevision: request.desired_attendee_revision,
     desiredExperienceVersion: request.desired_experience_version,
     expectedEtag: input.link.provider_event_etag,
+    observedGuestEmails: input.observedGuestEmails,
     providerEventId: input.link.provider_event_id,
     providerRequestKey: request.conference_request_key ?? providerRequestKey(
       request.action === "reconcile" ? "update" : request.action,
@@ -958,14 +972,85 @@ async function recoverStaleCalendarReservation(
   };
 }
 
-async function reserveCalendarSync(input: {
+type CalendarReservationInput = {
   actorKind: "member" | "operator" | "worker";
   actorAuthUserId: string;
   expectedRegistrationStatus?: "cancelled" | "registered";
   experienceId: string;
   intent: CalendarIntent;
   requestKey: string;
-}): Promise<ReservedSync | OpsExperienceCalendarState> {
+};
+
+type ProviderGuestList = { eventId: string; emails: string[]; hasMeet: boolean };
+
+// Authorize the read separately so no Google request holds a database lock. The
+// reservation repeats the actor, environment and linkage checks after the read.
+async function readProviderGuestList(input: CalendarReservationInput): Promise<ProviderGuestList | null> {
+  if (input.intent === "cancel") return null;
+  const configuration = getGoogleCalendarConfigurationStatus();
+  const reference = await getApplicationDatabase().begin(async tx => {
+    if (input.actorKind === "operator") await requireCalendarOperator(tx, input.actorAuthUserId, input.experienceId);
+    if (input.actorKind === "member") await requireCalendarMemberSyncActor(tx, input.actorAuthUserId,
+      input.experienceId, input.expectedRegistrationStatus ?? "registered");
+    const link = await getCalendarLink(tx, input.experienceId);
+    if (!link || link.livemode !== googleCommunicationLivemode() || link.organizer_email !== configuration.organizerEmail
+      || link.organizer_calendar_id !== configuration.calendarId) return null;
+    if (link.provider_event_id) return { id: link.provider_event_id, uncertain: false, link };
+    if (input.intent !== "create" || !link.current_sync_request_id) return null;
+    return { id: googleCalendarEventIdForRequestKey(providerRequestKey("create", input.experienceId, 1, 1)), uncertain: true, link };
+  });
+  if (!reference) return null;
+  try {
+    const event = await getRuinedOwnedGoogleCalendarEventSnapshot(reference.id);
+    if (event.attendeesOmitted || event.status !== "confirmed" || event.id !== reference.id
+      || event.attendees?.some(guest => !guest.email?.trim())) {
+      throw new GoogleCalendarConflictError();
+    }
+    return { eventId: reference.id, emails: (event.attendees ?? []).map(row => row.email?.trim().toLowerCase() ?? ""),
+      hasMeet: Boolean(googleCalendarMeetUrl(event)) };
+  } catch (error) {
+    if (reference.uncertain && error instanceof GoogleCalendarApiError && error.status === 404) return null;
+    // Preserve the pending operation and allow other due events through during a provider outage.
+    if (input.actorKind === "worker") {
+      const sql = getApplicationDatabase();
+      await sql`update experience_calendar_links
+        set next_reconcile_at = statement_timestamp() + interval '5 minutes',
+          next_invitation_at = case when status = 'active' then statement_timestamp() + interval '5 minutes' else next_invitation_at end,
+          version = version + 1, updated_at = statement_timestamp()
+        where id = ${reference.link.id}::uuid and version = ${reference.link.version}`;
+    }
+    throw error;
+  }
+}
+
+async function selectInvitationGuests(tx: postgres.TransactionSql, experience: CalendarExperience,
+  eligible: CalendarAttendee[], observed: ProviderGuestList | null, mode: boolean) {
+  const listed = new Set(observed?.emails);
+  const retained = eligible.filter(person => listed.has(person.email));
+  const additions = eligible.filter(person => !listed.has(person.email));
+  const now = Date.now();
+  const opens = new Date(experience.invitation_opens_at);
+  const startsAt = new Date(experience.starts_at);
+  if (!additions.length || startsAt.getTime() <= now) return { guests: retained, nextInvitationAt: null };
+  if (opens.getTime() > now) return { guests: retained, nextInvitationAt: opens.toISOString() };
+  // For generated conferences, create the organizer event first. The worker
+  // observes the actual Meet on its next pass before inviting any new guest.
+  if (!experience.meeting_url && !observed?.hasMeet) {
+    return { guests: retained, nextInvitationAt: new Date(now).toISOString(), awaitingGeneratedMeet: true };
+  }
+  const { readyPersonIds, nextCheckAt } = await paceCalendarInvitationAdditions(tx, {
+    experienceId: experience.experience_id, startsAt, candidates: additions, livemode: mode,
+    eligiblePersonIdsForEvent: async (id) => {
+      const earlier = await getCalendarExperience(tx, id);
+      const audience = await resolveCalendarAttendees(tx, earlier, "snapshot");
+      return new Set(audience.map(person => person.personId));
+    },
+  });
+  return { guests: eligible.filter(person => listed.has(person.email) || readyPersonIds.has(person.personId)),
+    nextInvitationAt: nextCheckAt?.toISOString() ?? null };
+}
+
+async function reserveCalendarSync(input: CalendarReservationInput): Promise<ReservedSync | OpsExperienceCalendarState> {
   const configuration = getGoogleCalendarConfigurationStatus();
   const mode = googleCommunicationLivemode();
   if (!configuration.ready || mode === null) {
@@ -974,6 +1059,7 @@ async function reserveCalendarSync(input: {
       "Connect the Ruined Google Workspace organizer before sending invitations.",
     );
   }
+  const observedGuests = await readProviderGuestList(input);
   const sql = getApplicationDatabase();
   return sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext(${input.experienceId}), 49)`;
@@ -1010,10 +1096,21 @@ async function reserveCalendarSync(input: {
       throw new OpsOperatingRepositoryError("conflict", "This event has ended. Automatic Calendar delivery is paused for operator review.");
     }
 
-    const attendees = await resolveCalendarAttendees(tx, experience, "authorization");
+    let link = await getCalendarLink(tx, input.experienceId, true);
+    if (input.intent !== "cancel" && link?.provider_event_id && link.provider_event_id !== observedGuests?.eventId
+      && link.livemode === mode && link.organizer_email === configuration.organizerEmail
+      && link.organizer_calendar_id === configuration.calendarId) {
+      throw new OpsOperatingRepositoryError("conflict", "Calendar event changed while checking its guests. Try again.");
+    }
+    const eligible = await resolveCalendarAttendees(tx, experience, "authorization");
+    const selected = input.intent === "cancel" ? { guests: eligible, nextInvitationAt: null }
+      : await selectInvitationGuests(tx, experience, eligible, observedGuests, mode);
+    const attendees = selected.guests;
     const snapshot = eventSnapshot(experience, attendees);
+    if (selected.nextInvitationAt) snapshot.nextInvitationAt = selected.nextInvitationAt;
+    if (selected.awaitingGeneratedMeet) snapshot.awaitingGeneratedMeet = true;
     const attendeeSetSha256 = sha256(JSON.stringify(attendees));
-    const requestFingerprint = sha256(JSON.stringify({ intent: input.intent, snapshot }));
+    const requestFingerprint = sha256(JSON.stringify({ intent: input.intent, snapshot: eventSnapshot(experience, eligible) }));
     const priorRequests = await tx<Array<{
       request_fingerprint: string;
       status: string;
@@ -1042,11 +1139,24 @@ async function reserveCalendarSync(input: {
       );
     }
 
-    let link = await getCalendarLink(tx, input.experienceId, true);
     if (link && (link.livemode !== mode
       || link.organizer_email !== configuration.organizerEmail
       || link.organizer_calendar_id !== configuration.calendarId)) {
       throw new OpsOperatingRepositoryError("conflict", "This Calendar invitation needs verified delivery-mode and organizer binding before it can send. No new event was created.");
+    }
+    if (input.actorKind === "worker" && link?.status === "active" && experience.state === "published") {
+      // Recheck the due time under this event's existing lock. A concurrent
+      // manual sync may already have resolved or postponed the invitation.
+      const promoted = await tx`
+        update experience_calendar_links
+        set status = 'pending_update', desired_attendee_revision = desired_attendee_revision + 1,
+          next_invitation_at = null, next_reconcile_at = statement_timestamp(), reconcile_attempt_count = 0,
+          version = version + 1, updated_at = statement_timestamp()
+        where id = ${link.id}::uuid and status = 'active'
+          and next_invitation_at <= statement_timestamp() and ${experience.starts_at}::timestamptz > statement_timestamp()
+        returning id
+      `;
+      if (promoted.length) link = await getCalendarLink(tx, input.experienceId, true);
     }
     if (input.actorKind === "worker" && (!link || ["active", "cancelled"].includes(link.status))) {
       return getOpsExperienceCalendarStateForTx(tx, input.experienceId);
@@ -1067,6 +1177,8 @@ async function reserveCalendarSync(input: {
         experienceId: input.experienceId,
         intent: input.intent,
         link,
+        freshSnapshot: snapshot,
+        observedGuestEmails: observedGuests?.emails,
       });
       if (recovered) return recovered;
     }
@@ -1334,6 +1446,7 @@ async function reserveCalendarSync(input: {
       desiredAttendeeRevision: link.desired_attendee_revision,
       desiredExperienceVersion: experience.version,
       expectedEtag: link.provider_event_etag,
+      observedGuestEmails: observedGuests?.emails,
       providerEventId: link.provider_event_id,
       providerRequestKey: logicalProviderRequestKey,
       previousAttendees,
@@ -1343,8 +1456,28 @@ async function reserveCalendarSync(input: {
   });
 }
 
-function googleDraft(reservation: ReservedSync) {
+function googleDraft(reservation: ReservedSync, experienceId: string) {
+  const observed = new Set(reservation.observedGuestEmails);
+  const additions = reservation.attendees.filter(guest => !observed.has(guest.email));
+  const beforeGuestWrite = additions.length ? () => getApplicationDatabase().begin(async tx => {
+    const experience = await getCalendarExperience(tx, experienceId);
+    const link = await getCalendarLink(tx, experienceId);
+    if (experience.state !== "published" || experience.version !== reservation.desiredExperienceVersion
+      || new Date(experience.starts_at).getTime() <= Date.now()
+      || new Date(experience.invitation_opens_at).getTime() > Date.now()
+      || link?.current_sync_request_id !== reservation.requestId
+      || link.desired_attendee_revision !== reservation.desiredAttendeeRevision) {
+      throw new OpsOperatingRepositoryError("conflict", "The invitation schedule changed before delivery.");
+    }
+    const eligible = await resolveCalendarAttendees(tx, experience, "authorization");
+    const addresses = new Set(eligible.map(person => person.email));
+    if (additions.some(guest => !addresses.has(guest.email))) {
+      throw new OpsOperatingRepositoryError("conflict", "The invitation audience changed before delivery.");
+    }
+  }) : undefined;
   return {
+    beforeGuestWrite,
+    observedGuestEmails: reservation.observedGuestEmails ?? [],
     attendees: reservation.attendees.map((attendee) => ({
       displayName: attendee.displayName,
       email: attendee.email,
@@ -1479,6 +1612,9 @@ async function finalizeCalendarSuccess(
         provider_conference_id = ${input.result?.conferenceId ?? conferenceId(input.result?.meetUrl ?? link.meet_url)},
         meet_url = ${input.result?.meetUrl ?? link.meet_url},
         status = ${linkStatus},
+        next_invitation_at = case when ${isCurrent && conferenceReady}
+          then ${cancelled ? null : input.reservation.snapshot.nextInvitationAt ?? null}::timestamptz
+          else next_invitation_at end,
         reconcile_attempt_count = case when ${isCurrent && conferenceReady} then 0 else reconcile_attempt_count end,
         next_reconcile_at = statement_timestamp()
           + case when ${isCurrent && !conferenceReady} then interval '1 minute' else interval '0 seconds' end,
@@ -1787,11 +1923,21 @@ async function finalizeCalendarFailure(
   });
 }
 
-async function performReservedCalendarSync(input: {
-  actorAuthUserId: string;
-  experienceId: string;
-  reservation: ReservedSync;
-}): Promise<OpsExperienceCalendarState> {
+type CalendarDispatch = { actorAuthUserId: string; experienceId: string; reservation: ReservedSync };
+
+async function performReservedCalendarSync(input: CalendarDispatch): Promise<OpsExperienceCalendarState> {
+  const state = await performReservedCalendarSyncOnce(input);
+  if (!input.reservation.snapshot.awaitingGeneratedMeet || state.status !== "synced" || !state.meetingUrl) return state;
+  // The conference became available on the organizer's event. Recheck eligibility
+  // immediately so a short-notice meeting need not wait for the next cron tick.
+  // This is one bounded follow-up on the same event. Its durable wake survives a crash.
+  const reservation = await reserveCalendarSync({ actorKind: "worker", actorAuthUserId: input.actorAuthUserId,
+    experienceId: input.experienceId, intent: "sync", requestKey: `calendar-worker:${randomUUID()}` });
+  if (!("requestId" in reservation)) return reservation;
+  return performReservedCalendarSyncOnce({ ...input, reservation });
+}
+
+async function performReservedCalendarSyncOnce(input: CalendarDispatch): Promise<OpsExperienceCalendarState> {
   const { reservation } = input;
   const actorAuthUserId = reservation.actorAuthUserId;
   let result: GoogleCalendarEventResult | null;
@@ -1806,7 +1952,7 @@ async function performReservedCalendarSync(input: {
       await cancelGoogleCalendarEvent(reservation.providerEventId!);
       result = null;
     } else {
-      const draft = googleDraft(reservation);
+      const draft = googleDraft(reservation, input.experienceId);
       result = reservation.action === "create"
         ? await createGoogleCalendarEvent({ ...draft, recoverExisting: reservation.recoverExistingCreate })
         : await updateGoogleCalendarEvent({
@@ -1943,13 +2089,17 @@ export async function getPendingCalendarReconciliations(limit: number, experienc
       and (${experienceId}::uuid is null or link.experience_id = ${experienceId}::uuid)
       and link.organizer_email = ${configuration.organizerEmail}
       and link.organizer_calendar_id = ${configuration.calendarId}
-      and link.status in ('pending_create', 'pending_update', 'pending_cancel', 'failed')
+      and (
+        (link.status in ('pending_create', 'pending_update', 'pending_cancel', 'failed')
+          and link.next_reconcile_at <= statement_timestamp())
+        or (link.status = 'active' and experience.status = 'published'
+          and experience.starts_at > statement_timestamp() and link.next_invitation_at <= statement_timestamp())
+      )
       and (experience.status in ('published', 'cancelled') or (experience.status = 'archived' and experience.cancelled_at is not null))
       and (experience.status <> 'published' or coalesce(experience.ends_at, experience.starts_at + interval '1 hour') > statement_timestamp())
-      and link.next_reconcile_at <= statement_timestamp()
       and (request.id is null or request.status not in ('processing', 'queued')
         or (request.status = 'processing' and request.last_attempt_at <= statement_timestamp() - interval '10 minutes'))
-    order by link.next_reconcile_at, link.id
+    order by (experience.cancelled_at is not null) desc, experience.starts_at, link.experience_id
     limit ${Math.max(1, Math.min(3, Math.trunc(limit) || 1))}
   `;
 }

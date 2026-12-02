@@ -22,7 +22,7 @@ const cadence = await load("src/lib/communications/member-email-cadence-model.ts
 const management = await load("src/lib/communications/member-email-cadence-management.ts");
 const campaignFooter = await load("src/lib/communications/resend-email-campaign-footer.ts", { parse5 });
 const templates = await load("src/lib/communications/resend-email-templates.ts", { parse5, "./admin-email-model": model, "./resend-email-campaign-footer": campaignFooter });
-const copy = await load("src/lib/communications/member-email-cadence-copy.ts", { "./member-email-cadence-model": cadence });
+const copy = await load("src/lib/communications/member-email-cadence-copy.ts", { "./member-email-cadence-model": cadence, "@/lib/google/meet-url": await load("src/lib/google/meet-url.ts") });
 const renderer = await load("src/lib/communications/member-email-cadence-renderer.ts", {
   parse5, "./member-email-cadence-copy": copy, "./resend-email-templates": templates, "./admin-email-model": model,
 });
@@ -56,7 +56,7 @@ async function fixture(t) {
     html: '<html><head></head><body><h1>Original heading</h1><p>{{{BODY}}}</p><p>Original footer</p></body></html>',
     subject: "Original subject", from: "Ruined <hello@example.com>", reply_to: ["support@example.com"],
     variables: [{ key: "BODY", type: "string", fallback_value: "Original message" }] });
-  const event = { id: crypto.randomUUID(), title: "Foundations 01", startsAt: future(30), endsAt: future(30 + 90 / 1440), timeZone: "America/Denver",
+  const event = { meetingUrl: "https://meet.google.com/abc-defg-hij", id: crypto.randomUUID(), title: "Foundations 01", startsAt: future(30), endsAt: future(30 + 90 / 1440), timeZone: "America/Denver",
     version: "1", visibility: "invite_only", circle_id: null, block_id: null, progression_level_slug: null, registration_mode: "internal", kind: "weekly_call" };
   await pg.query("insert into experiences(id,title,starts_at,ends_at,timezone,status,cancelled_at,kind,visibility,registration_mode) values($1,$2,$3,$4,$5,'published',null,$6,$7,$8)", [event.id, event.title, event.startsAt, event.endsAt, event.timeZone, event.kind, event.visibility, event.registration_mode]);
   const recipients = [{ memberId: crypto.randomUUID(), name: "Avery", email: "avery@example.com", eligible: true, reason: "Qualified", registeredAt: future(-2), consentId: "21" },
@@ -70,8 +70,9 @@ async function fixture(t) {
     providerFailure: null, catalogFailure: null, matchingEvents: null, configuration: {enabled: false, ready: false, activatedAt: null},
     communications: clone(communications), channelCatalogReads: 0, suppressed: new Set(), viewer: { authUserId: admin }, logs: [] };
   const repository = {
+    readCadenceMeetingUrl: async () => state.ready ? state.event?.meetingUrl : null,
     readCadenceEvent: async (_tx, id) => id === state.event?.id ? clone(state.event) : null,
-    sameCadenceEvent: (a, b) => a !== null && Object.keys(b).every(key => a[key] === b[key]),
+    sameCadenceEvent: (a, b) => a !== null && Object.keys(b).every(key => key === "meetingUrl" || a[key] === b[key]),
     cadenceCallReady: async () => state.ready,
     readCadenceRecipients: async (_tx, _event, _track, options = {}) => { if (options.lock && state.lockedRosterHook) await state.lockedRosterHook(); return clone(state.recipients); },
   };
@@ -145,7 +146,7 @@ test("admin cadence reviews and activations persist safely through real PostgreS
     await f.reset(); const result = await f.service.previewCadence(f.admin, f.draft);
     assert.equal(result.previews.length, 4); assert.equal(result.occurrences.length, 4);
     assert.equal(result.recipients.filter(row => row.eligible).length, 1);
-    for (const preview of result.previews) { assert.match(preview.html, /Foundations/); assert.doesNotMatch(preview.html, /RUINED_CADENCE_BODY/); assert.match(preview.text, /Your call details and access link|JOIN HERE:/); }
+    for (const preview of result.previews) { assert.match(preview.html, /Foundations/); assert.doesNotMatch(preview.html, /RUINED_CADENCE_BODY/); assert.match(preview.text, /Join on Google Meet|JOIN HERE:/); }
     const saved = (await f.rows("reviews"))[0];
     assert.equal(typeof saved.snapshot, "object"); assert.deepEqual(saved.snapshot.plan.template, f.template);
     assert.equal(saved.actor_auth_user_id, f.admin); assert.equal(saved.consumed_at, null);
@@ -506,7 +507,7 @@ test("message edits survive review, approval, reopen and revision without changi
     assert.match(preview.text, /Member,/);
     assert.match(preview.text, /Bring one honest question/);
     assert.match(preview.text, /Manage your email reminders/);
-    assert.match(preview.text, /Your call details and access link|JOIN HERE:/);
+    assert.match(preview.text, /Join on Google Meet|JOIN HERE:/);
     assert.deepEqual((await f.rows("reviews"))[0].snapshot.plan.messages, messages);
     const active = await f.service.activateCadence(f.admin, reviewed.reviewToken);
     const detail = await f.service.getCadenceManagementDetail(f.admin, scope, active.id);

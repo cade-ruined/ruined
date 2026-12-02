@@ -1,6 +1,7 @@
+import { canonicalCallMeetUrl } from "@/lib/google/meet-url";
 import { cadenceOccurrences, isCadenceStage, type CadenceEvent, type CadenceKind, type CadenceStage, type CadenceTrack } from "./member-email-cadence-model";
 
-export type CadenceCopy = { subject: string; heading: string; body: string; callUrl: string; profileUrl: string; preferencesUrl: string };
+export type CadenceCopy = { subject: string; heading: string; body: string; callUrl: string; calendarUrl: string; profileUrl: string; preferencesUrl: string };
 function singleLine(value: string): string { return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim(); }
 function emailSubject(value: string): string {
   if (value.length <= 200) return value;
@@ -136,16 +137,16 @@ export function cadenceCopy(input: CadenceMessageInput & { memberName: string; s
   const site = new URL(input.siteUrl);
   if (!["https:", "http:"].includes(site.protocol) || site.username || site.password) throw new Error("A valid membership website URL is required.");
   const calendar = new URL("/my/experiences", site); calendar.hash = "experience-" + encodeURIComponent(event.id);
-  const callUrl = calendar.toString(), profileUrl = new URL("/my", site).toString(), preferencesUrl = new URL("/my/account#email-reminders", site).toString();
+  const callUrl = canonicalCallMeetUrl(event.meetingUrl) ?? "", calendarUrl = calendar.toString(), profileUrl = new URL("/my", site).toString(), preferencesUrl = new URL("/my/account#email-reminders", site).toString();
   const name = singleLine(input.memberName) || "Hello";
   const intro = parts.intro ? (parts.named ? name + ", " : "") + parts.intro : "";
   const details = callDetails(event, input.kind, parts.when === "Today");
   const prose = input.message?.message ?? parts.message;
-  const sections = parts.detailsAfter ? [intro, prose, details] : [intro, details, ...(parts.join ? ["JOIN HERE: " + callUrl] : []), prose];
+  const sections = parts.detailsAfter ? [intro, prose, details] : [intro, details, ...(parts.join ? [callUrl ? "JOIN HERE: " + callUrl : "Meeting link pending."] : []), prose];
   const signature = (input.kind.startsWith("foundations_") ? "Tyler, Libby, Cade & Mitch\n" : "") + "RU/NED\nAfter the fear.";
   sections.push(parts.closing, signature);
   // Operational account controls stay separate from the approved message and signature.
-  const footer = [...(!parts.join ? ["Your call details and access link are in your calendar:\n" + callUrl] : []), "Your profile:\n" + profileUrl, "Manage your email reminders in your account:\n" + preferencesUrl];
+  const footer = [...(!parts.join && callUrl ? ["Join on Google Meet:\n" + callUrl] : []), "View calendar:\n" + calendarUrl, "Your profile:\n" + profileUrl, "Manage your email reminders in your account:\n" + preferencesUrl];
   return { subject: emailSubject(input.message?.subject ?? parts.subject), heading: input.message?.subject ?? parts.heading,
-    body: sections.filter(Boolean).join("\n\n") + "\n\n" + footer.join("\n\n"), callUrl, profileUrl, preferencesUrl };
+    body: sections.filter(Boolean).join("\n\n") + "\n\n" + footer.join("\n\n"), callUrl, calendarUrl, profileUrl, preferencesUrl };
 }
