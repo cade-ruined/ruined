@@ -208,7 +208,7 @@ test("durable SMS automation exercises current calendar access and no-retry beha
   await t.test("queued standing team reminders recheck revoked funding, invitation, standing and consent", async () => {
     for (const revoke of [
       m=>db.query("update platform_role_grants set revoked_at=clock_timestamp() where auth_user_id=$1 and role_slug='ops_admin'",[m.authId]),
-      m=>db.query("update circle_member_assignments set ended_at=clock_timestamp() where member_id=$1",[m.memberId]),
+      m=>db.query("update platform_role_grants set revoked_at=clock_timestamp() where auth_user_id=$1 and role_slug='member'",[m.authId]),
       m=>db.query("update member_lifecycle set standing_state='paused' where member_id=$1",[m.memberId]),
       m=>consent(m,ago(0),{decision:"withdrawn"}),
       m=>db.query("insert into private.member_sms_phone_suppressions(phone_e164,latest_message_sid) values($1,$2)",[m.phone,sid(serial++)]),
@@ -219,6 +219,20 @@ test("durable SMS automation exercises current calendar access and no-retry beha
       assert.ok(reservation.attemptId); await revoke(m);
       assert.equal((await transport.dispatchReservedMemberSms(sql,input,reservation,()=>assert.fail("revoked team reminder"),options)).status,"blocked");
     }
+  });
+  await t.test("Circle transfer and archival preserve a queued founder SMS reminder", async () => {
+    await reset();const m=await member();const c=await consent(m);await acceptedConfirmation(m,c);await standingFounder(m);const e=await event();
+    await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
+    const {input,options}=await nextReminder();const reservation=await transport.reserveMemberSmsAttempt(sql,input,"fixture",options);assert.ok(reservation.attemptId);
+    await db.query("update circle_member_assignments set ended_at=clock_timestamp() where member_id=$1",[m.memberId]);
+    await db.query("update circles set status='archived',ends_at=clock_timestamp() where id=$1",["e140cf3c-dd56-4164-b7e4-6c97fbd39d3e"]);
+    const circle=id(serial++);
+    await db.query("insert into circles(id,status,activated_at) values($1,'active',clock_timestamp())",[circle]);
+    await db.query("insert into circle_member_assignments(member_id,circle_id,assigned_at) values($1,$2,clock_timestamp())",[m.memberId,circle]);
+    let dispatched=0;
+    const result=await transport.dispatchReservedMemberSms(sql,input,reservation,async phone=>{assert.equal(phone,m.phone);dispatched++;return sid(serial++);},options);
+    assert.equal(result.status,"accepted");assert.equal(dispatched,1);
+    assert.equal((await db.query("select count(*)::int n from experience_registrations")).rows[0].n,0);
   });
   await t.test("founder test SMS requires its explicit admin roster and cannot inherit a standing invitation", async () => {
     for (const source of [null,"member","ops"]) {

@@ -226,7 +226,7 @@ test("cadence repository uses canonical access, exact current consent and durabl
   await t.test("standing reminder dispatch rechecks team authority, participation and current email permission", async () => {
     for (const revoke of [
       m=>f.db.query("update platform_role_grants set revoked_at=clock_timestamp() where auth_user_id=$1 and role_slug='ops_admin'",[m.authId]),
-      m=>f.db.query("update circle_member_assignments set ended_at=clock_timestamp() where member_id=$1",[m.memberId]),
+      m=>f.db.query("update platform_role_grants set revoked_at=clock_timestamp() where auth_user_id=$1 and role_slug='member'",[m.authId]),
       m=>f.db.query("update member_lifecycle set standing_state='paused' where member_id=$1",[m.memberId]),
       m=>f.consent(m,{decision:"withdrawn"}),
       m=>f.db.query("insert into communication_contacts(email_normalized,delivery_state) values($1,'suppressed')",[m.email]),
@@ -236,6 +236,22 @@ test("cadence repository uses canonical access, exact current consent and durabl
       const current=await f.claim(); await revoke(m);
       assert.equal((await f.repo.withCadenceDelivery(current.claim,current.lease,()=>assert.fail("revoked recipient"))).kind,"cancelled");
     }
+  });
+  await t.test("Circle transfer and archival preserve a queued founder email and its original enrollment", async () => {
+    await f.reset(); const m=await f.member(); await f.consent(m); await f.standingFounder(m);
+    const e=await f.event({visibility:"invite_only"}); await f.plan(e,m); assert.equal(await f.enqueue(),1);
+    const before=await f.repo.readCadenceRecipients(f.sql,e,"members");
+    const current=await f.claim();
+    await f.db.query("update circle_member_assignments set ended_at=clock_timestamp() where member_id=$1",[m.memberId]);
+    await f.db.query("update circles set status='archived',ends_at=clock_timestamp() where id=$1",["e140cf3c-dd56-4164-b7e4-6c97fbd39d3e"]);
+    const circle=id(99003);
+    await f.db.query("insert into circles(id,status,activated_at) values($1,'active',clock_timestamp())",[circle]);
+    await f.db.query("insert into circle_member_assignments(member_id,circle_id,assigned_at) values($1,$2,clock_timestamp())",[m.memberId,circle]);
+    const after=await f.repo.readCadenceRecipients(f.sql,e,"members");
+    assert.deepEqual(after.filter(row=>row.eligible).map(row=>row.memberId),[m.memberId]);
+    assert.equal(Date.parse(after[0].registeredAt),Date.parse(before[0].registeredAt),"A working Circle transfer does not restart reminder enrollment");
+    assert.equal((await f.repo.withCadenceDelivery(current.claim,current.lease,()=>"preview only")).kind,"ok");
+    assert.equal((await f.db.query("select count(*)::int n from experience_registrations")).rows[0].n,0);
   });
   await t.test("canonical call classification and Circle name enrich new snapshots without invalidating legacy snapshots", async () => {
     await f.reset(); const event=await f.event({title:"An authored title"});
