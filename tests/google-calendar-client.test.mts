@@ -363,7 +363,8 @@ test("the runtime client supports organizer OAuth and delegated fallback without
   assert.match(client, /new JWT\(\{[\s\S]*subject: configuration\.organizerEmail/);
   assert.match(client, /scopes: \[GOOGLE_CALENDAR_EVENTS_SCOPE\]/);
   assert.match(client, /conferenceDataVersion: 1/);
-  assert.ok((client.match(/sendUpdates: "all"/g) ?? []).length >= 3);
+  assert.match(client, /method: "POST",[\s\S]*?sendUpdates: "all"/);
+  assert.match(client, /method: "DELETE",[\s\S]*?sendUpdates: "all"/);
   assert.match(client, /isAmbiguousWriteFailure[\s\S]*getGoogleCalendarApiEvent/);
   assert.match(client, /googleCalendarEventMatchesAppliedUpdate/);
   assert.match(client, /googleCalendarEventMatchesCreateRequest/);

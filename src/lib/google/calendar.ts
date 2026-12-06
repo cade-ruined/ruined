@@ -22,6 +22,7 @@ import {
   type GoogleCalendarEventDraft,
   type GoogleCalendarEventResult,
   type GoogleCalendarEventUpdate,
+  type GoogleCalendarWriteAttempt,
 } from "@/lib/google/calendar-model";
 
 const GOOGLE_CALENDAR_API_ROOT = "https://www.googleapis.com/calendar/v3";
@@ -430,6 +431,7 @@ export async function createGoogleCalendarEvent(
 
   if (!event) try {
     await input.beforeGuestWrite?.();
+    input.onWriteAttempt?.({ method: "POST", sendUpdates: "all" });
     event = await calendarRequest<GoogleCalendarApiEvent>(configuration, {
       data: body,
       method: "POST",
@@ -530,13 +532,22 @@ export async function updateGoogleCalendarEvent(
 
     try {
       await input.beforeGuestWrite?.();
+      // Only copy can go out quietly, and only before this call's own
+      // invitation window. Reclassify on every ETag retry against the latest
+      // guest list, schedule, location, permissions and conference.
+      const copyOnly = current.status === "confirmed" && !needsMeetRequest
+        && Boolean(input.meetingUrl || googleCalendarMeetUrl(current))
+        && Date.parse(input.invitationOpensAt ?? "") > Date.now()
+        && googleCalendarEventMatchesBody({ ...current, summary: body.summary, description: body.description }, body);
+      const sendUpdates = copyOnly ? "none" : "all";
+      input.onWriteAttempt?.({ method: "PATCH", sendUpdates });
       let event = await calendarRequest<GoogleCalendarApiEvent>(configuration, {
-        data: body,
+        data: copyOnly ? { summary: body.summary, description: body.description, extendedProperties: body.extendedProperties } : body,
         headers: { "If-Match": current.etag },
         method: "PATCH",
         params: {
           conferenceDataVersion: 1,
-          sendUpdates: "all",
+          sendUpdates,
         },
         url: calendarEventUrl(configuration.calendarId, eventId),
       });
@@ -578,10 +589,11 @@ export async function updateGoogleCalendarEvent(
  * attendee when sendUpdates is `all`. Repeating a completed cancellation is a
  * success because the remote event is already gone.
  */
-export async function cancelGoogleCalendarEvent(eventId: string): Promise<void> {
+export async function cancelGoogleCalendarEvent(eventId: string, onWriteAttempt?: (attempt: GoogleCalendarWriteAttempt) => void): Promise<void> {
   const configuration = requireGoogleCalendarConfiguration();
   const normalizedEventId = normalizeGoogleCalendarEventId(eventId);
   try {
+    onWriteAttempt?.({ method: "DELETE", sendUpdates: "all" });
     await calendarRequest<unknown>(configuration, {
       method: "DELETE",
       params: { sendUpdates: "all" },

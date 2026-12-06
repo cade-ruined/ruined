@@ -106,8 +106,11 @@ organizer. Calendar credentials remain separate from
   replacement conference. Legacy events without a supplied link still request
   their own Google Meet conference; conference details are never copied between
   events.
-- Creates, updates, and cancellations use `sendUpdates=all` so Google emails
-  every attendee affected by that change.
+- Creates, cancellations, changes to guests or meeting details, and edits inside the
+  seven-day invitation window use `sendUpdates=all`. Before that window, a change to
+  the title or description alone updates the organizer event with `sendUpdates=none`.
+  A reconciliation with matching event details only reads Google. The completion
+  receipt records provider write attempts and the notification setting used on each.
 - Member registrations and cancellations reconcile an existing published invite
   after the Ruined registration transaction commits. A Google failure never
   rolls back or loses the member's place.
