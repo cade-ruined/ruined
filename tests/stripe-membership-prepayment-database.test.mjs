@@ -92,6 +92,18 @@ test('prepaid schedules, paid proofs, activation and full-refund release use the
   for(const invalid of [{...schedule,version:undefined},{...schedule,callStartsAt:[schedule.callStartsAt[1],...schedule.callStartsAt.slice(1)]},{...schedule,nextChargeAt:schedule.initialTermEndsAt},{...schedule,extra:true}]){
     assert.equal((await db.query("select private.ruined_valid_prepaid_schedule($1::jsonb,'monthly') valid",[JSON.stringify(invalid)])).rows[0].valid,false);
   }
+  const newDecember=schedules.foundationsBillingScheduleForMonth('2026-12','monthly');
+  // These historical agreements were accepted before the December 2026 enrollment cutoff.
+  const legacyPaymentAt='2026-11-20T18:00:00.000Z';
+  clock(legacyPaymentAt);
+  for(const [index,version] of ['foundations-prepaid-v1','foundations-prepaid-v2'].entries()){
+    const oldDecember=schedules.foundationsBillingScheduleForMonth('2026-12','monthly',version);
+    const legacy=await seed(110+index*20,{acceptedSchedule:oldDecember,paidAt:new Date(legacyPaymentAt)});
+    await assert.rejects(db.query('update membership_commercial_reservations set billing_schedule=$2::jsonb where id=$1',[legacy.reservationId,JSON.stringify(newDecember)]),/immutable/);
+    await assert.rejects(db.query('update stripe_checkout_attempts set billing_schedule=$2::jsonb where id=$1',[legacy.reservationId,JSON.stringify(newDecember)]),/immutable/);
+    assert.deepEqual((await db.query('select billing_schedule from membership_commercial_reservations where id=$1',[legacy.reservationId])).rows[0].billing_schedule,oldDecember);
+  }
+  Date.now=realNow;
   const active=await seed(10),refunded=await seed(30,{chargePrefix:"py"}),late=await seed(50,{persist:false}),missed=await seed(70);
   const linked=await seed(150,{persist:false});
   const rolled=await seed(170,{persist:false,agreementVersion:4});
@@ -107,14 +119,6 @@ test('prepaid schedules, paid proofs, activation and full-refund release use the
     await assert.rejects(tx(sql=>billing.recordMembershipPrepayment(sql,{...linkPayment,...change})),error=>error.code==='prepaid_payment_identity_mismatch'||error.message==='Prepaid proof must match the accepted schedule, contract and verified invoice.');
   }
   await assert.rejects(db.query('update stripe_membership_prepaid_proofs set stripe_charge_id=$2 where reservation_id=$1',[linked.reservationId,'ch_rebound']),/immutable/);
-  const newDecember=schedules.foundationsBillingScheduleForMonth('2026-12','monthly');
-  for(const [index,version] of ['foundations-prepaid-v1','foundations-prepaid-v2'].entries()){
-    const oldDecember=schedules.foundationsBillingScheduleForMonth('2026-12','monthly',version);
-    const legacy=await seed(110+index*20,{acceptedSchedule:oldDecember});
-    await assert.rejects(db.query('update membership_commercial_reservations set billing_schedule=$2::jsonb where id=$1',[legacy.reservationId,JSON.stringify(newDecember)]),/immutable/);
-    await assert.rejects(db.query('update stripe_checkout_attempts set billing_schedule=$2::jsonb where id=$1',[legacy.reservationId,JSON.stringify(newDecember)]),/immutable/);
-    assert.deepEqual((await db.query('select billing_schedule from membership_commercial_reservations where id=$1',[legacy.reservationId])).rows[0].billing_schedule,oldDecember);
-  }
   const consent={memberId:active.member,attemptId:active.reservationId,acceptanceId:active.acceptance,plan:'monthly',priceId:'price_prepaid',subscriptionId:active.sub,billingTermsVersion:'membership-billing-v2',offerId:active.quote.offerId,commercialReservationId:active.reservationId,billingSchedule:schedule};
   assert.equal(await billing.hasMembershipCheckoutConsent(sql,consent),true);
   assert.equal(await billing.hasMembershipCheckoutConsent(sql,{...consent,billingSchedule:null}),false);
