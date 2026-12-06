@@ -15,7 +15,7 @@ import {
   GoogleCalendarConflictError,
   updateGoogleCalendarEvent,
 } from "@/lib/google/calendar";
-import { googleCalendarEventIdForRequestKey, googleCalendarMeetUrl, normalizeGoogleCalendarMeetingUrl, type GoogleCalendarEventResult } from "@/lib/google/calendar-model";
+import { googleCalendarEventIdForRequestKey, googleCalendarMeetUrl, normalizeGoogleCalendarMeetingUrl, type GoogleCalendarEventResult, type GoogleCalendarWriteAttempt } from "@/lib/google/calendar-model";
 import { googleCommunicationLivemode } from "@/lib/google/communications";
 import type { OpsExperienceCalendarState } from "@/lib/platform/ops-experience-model";
 import { OpsOperatingRepositoryError } from "@/lib/platform/ops-operating-repository";
@@ -112,6 +112,7 @@ type ReservedSync = {
   attendees: CalendarAttendee[];
   calendarLinkId: string;
   desiredAttendeeRevision: number;
+  invitationOpensAt: string | null;
   desiredExperienceVersion: number;
   expectedEtag: string | null;
   observedGuestEmails?: string[];
@@ -787,6 +788,7 @@ async function recoverStaleCalendarReservation(
     intent: CalendarIntent;
     link: CalendarLinkRow;
     freshSnapshot: CalendarSnapshot;
+    invitationOpensAt: string | null;
     observedGuestEmails?: string[];
   },
 ): Promise<ReservedSync | null> {
@@ -956,6 +958,7 @@ async function recoverStaleCalendarReservation(
     attendees: snapshot.attendees,
     calendarLinkId: input.link.id,
     desiredAttendeeRevision: request.desired_attendee_revision,
+    invitationOpensAt: input.invitationOpensAt,
     desiredExperienceVersion: request.desired_experience_version,
     expectedEtag: input.link.provider_event_etag,
     observedGuestEmails: input.observedGuestEmails,
@@ -1178,6 +1181,7 @@ async function reserveCalendarSync(input: CalendarReservationInput): Promise<Res
         intent: input.intent,
         link,
         freshSnapshot: snapshot,
+        invitationOpensAt: asIso(experience.invitation_opens_at),
         observedGuestEmails: observedGuests?.emails,
       });
       if (recovered) return recovered;
@@ -1315,7 +1319,7 @@ async function reserveCalendarSync(input: CalendarReservationInput): Promise<Res
         ${input.experienceId},
         ${input.requestKey},
         ${tx.json({ action, attendeeCount: attendees.length })},
-        ${tx.json({ sendUpdates: "all" })},
+        ${tx.json({ plannedSendUpdates: "all" })},
         ${`calendar:${input.requestKey}`}
       )
       returning id
@@ -1444,6 +1448,7 @@ async function reserveCalendarSync(input: CalendarReservationInput): Promise<Res
       attendees,
       calendarLinkId: link.id,
       desiredAttendeeRevision: link.desired_attendee_revision,
+      invitationOpensAt: asIso(experience.invitation_opens_at),
       desiredExperienceVersion: experience.version,
       expectedEtag: link.provider_event_etag,
       observedGuestEmails: observedGuests?.emails,
@@ -1543,6 +1548,7 @@ async function finalizeCalendarSuccess(
     experienceId: string;
     reservation: ReservedSync;
     result: GoogleCalendarEventResult | null;
+    providerWriteAttempts: GoogleCalendarWriteAttempt[];
   },
 ): Promise<OpsExperienceCalendarState> {
   const sql = getApplicationDatabase();
@@ -1673,7 +1679,7 @@ async function finalizeCalendarSuccess(
         ${input.result?.etag ?? link.provider_event_etag},
         ${actorAuthUserId}::uuid,
         ${`${input.reservation.requestId}:${providerEventType}`},
-        ${tx.json({ sendUpdates: "all" })}
+        ${tx.json({ providerWriteAttempts: input.providerWriteAttempts })}
       )
     `;
     for (const mutation of attendeeMutations(input.reservation)) {
@@ -1778,7 +1784,7 @@ async function finalizeCalendarSuccess(
         ${input.experienceId},
         ${input.reservation.requestId},
         ${tx.json({ attendeeCount: input.reservation.attendees.length, status: linkStatus })},
-        ${tx.json({ sendUpdates: "all" })},
+        ${tx.json({ providerWriteAttempts: input.providerWriteAttempts })},
         ${`calendar:${input.reservation.requestId}:completed`}
       )
     `;
@@ -1806,6 +1812,7 @@ async function finalizeCalendarFailure(
   input: {
     actorAuthUserId: string;
     error: unknown;
+    providerWriteAttempts: GoogleCalendarWriteAttempt[];
     experienceId: string;
     reservation: ReservedSync;
   },
@@ -1879,7 +1886,7 @@ async function finalizeCalendarFailure(
         ${failureMessage},
         ${input.actorAuthUserId}::uuid,
         ${`${input.reservation.requestId}:failed`},
-        ${tx.json({ retryable: true })}
+        ${tx.json({ retryable: true, providerWriteAttempts: input.providerWriteAttempts })}
       )
     `;
     for (const mutation of attendeeMutations(input.reservation)) {
@@ -1941,6 +1948,8 @@ async function performReservedCalendarSyncOnce(input: CalendarDispatch): Promise
   const { reservation } = input;
   const actorAuthUserId = reservation.actorAuthUserId;
   let result: GoogleCalendarEventResult | null;
+  const providerWriteAttempts: GoogleCalendarWriteAttempt[] = [];
+  const recordWrite = (attempt: GoogleCalendarWriteAttempt) => { providerWriteAttempts.push(attempt); };
   try {
     const configuration = getGoogleCalendarConfigurationStatus();
     if (googleCommunicationLivemode() !== reservation.livemode
@@ -1949,20 +1958,22 @@ async function performReservedCalendarSyncOnce(input: CalendarDispatch): Promise
       throw new Error("Calendar delivery environment changed after reservation.");
     }
     if (reservation.action === "cancel") {
-      await cancelGoogleCalendarEvent(reservation.providerEventId!);
+      await cancelGoogleCalendarEvent(reservation.providerEventId!, recordWrite);
       result = null;
     } else {
-      const draft = googleDraft(reservation, input.experienceId);
+      const draft = { ...googleDraft(reservation, input.experienceId), onWriteAttempt: recordWrite };
       result = reservation.action === "create"
         ? await createGoogleCalendarEvent({ ...draft, recoverExisting: reservation.recoverExistingCreate })
         : await updateGoogleCalendarEvent({
             ...draft,
             eventId: reservation.providerEventId!,
             expectedEtag: reservation.expectedEtag,
+            invitationOpensAt: reservation.invitationOpensAt,
           });
     }
   } catch (error) {
     await finalizeCalendarFailure({
+      providerWriteAttempts,
       actorAuthUserId,
       error,
       experienceId: input.experienceId,
@@ -1978,6 +1989,7 @@ async function performReservedCalendarSyncOnce(input: CalendarDispatch): Promise
   // the stale-attempt recovery path can reconcile the deterministic provider
   // event; do not mislabel a local finalize failure as a provider rejection.
   return finalizeCalendarSuccess({
+    providerWriteAttempts,
     actorAuthUserId,
     experienceId: input.experienceId,
     reservation,

@@ -81,7 +81,10 @@ test("durable Calendar reconciliation uses real PostgreSQL and mocked providers 
   const api = {
     getGoogleCalendarConfigurationStatus: () => configuration,
     GoogleCalendarApiError: ApiError, GoogleCalendarConflictError: class extends Error {},
-    createGoogleCalendarEvent: (input) => provider("create", input),
+    createGoogleCalendarEvent: (input) => {
+      input.onWriteAttempt?.({ method: "POST", sendUpdates: "all" });
+      return provider("create", input);
+    },
     updateGoogleCalendarEvent: (input) => provider("update", input),
     cancelGoogleCalendarEvent: (input) => provider("cancel", input),
     getRuinedOwnedGoogleCalendarEventResult: (input) => provider("verify", input),
@@ -161,6 +164,8 @@ test("durable Calendar reconciliation uses real PostgreSQL and mocked providers 
       await reset(); assert.equal((await link()).status, "pending_create");
       assert.equal((await run()).processed, 1); assert.equal((await link()).status, "active");
       assert.equal((await run()).processed, 0); assert.deepEqual(calls, ["create"]);
+      const receipt = (await db.query("select metadata from experience_calendar_sync_events where event_type='provider_created'")).rows[0];
+      assert.deepEqual(receipt.metadata.providerWriteAttempts, [{ method: "POST", sendUpdates: "all" }]);
     });
     await t.test("existing active events wake on their own Denver date across daylight saving transitions", async () => {
       const migration = await source("db/migrations/20261202190000_calendar_invitation_windows.sql");
@@ -191,6 +196,9 @@ test("durable Calendar reconciliation uses real PostgreSQL and mocked providers 
       assert.equal(finished.provider_event_id, oldLink.provider_event_id);
       assert.equal(finished.status, "active");
       assert.equal(finished.next_invitation_at, null);
+      assert.equal(finished.synced_attendee_revision, finished.desired_attendee_revision);
+      const receipt = (await db.query("select metadata from experience_calendar_sync_events where event_type='provider_updated'")).rows[0];
+      assert.deepEqual(receipt.metadata.providerWriteAttempts, [], "a fresh revision may reconcile with a provider read only");
     });
     await t.test("a call starting before the next cron tick invites as soon as its generated Meet is ready", async () => {
       await reset();

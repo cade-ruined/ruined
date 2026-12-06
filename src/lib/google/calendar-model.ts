@@ -35,7 +35,13 @@ export type GoogleCalendarEventTime =
   | GoogleCalendarAllDayTime
   | GoogleCalendarTimedTime;
 
+export type GoogleCalendarWriteAttempt = {
+  method: "POST" | "PATCH" | "DELETE";
+  sendUpdates: "all" | "none";
+};
+
 export type GoogleCalendarEventDraft = {
+  onWriteAttempt?: (attempt: GoogleCalendarWriteAttempt) => void;
   observedGuestEmails?: string[];
   beforeGuestWrite?: () => Promise<void>;
   attendees: GoogleCalendarAttendee[];
@@ -50,6 +56,7 @@ export type GoogleCalendarEventDraft = {
 };
 
 export type GoogleCalendarEventUpdate = GoogleCalendarEventDraft & {
+  invitationOpensAt?: string | null;
   eventId: string;
   expectedEtag?: string | null;
 };

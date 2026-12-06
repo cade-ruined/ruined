@@ -218,6 +218,75 @@ test("a rolling-window check sends no update for an unchanged guest list and eve
   assert.equal(result.eventId, remote.id);
 });
 
+test("a future Circle rename patches just the copy and private marker without an invitation", async () => {
+  const remoteGuest = { email: draft.attendees[0].email, responseStatus: "declined", comment: "Previously declined" };
+  let remote = remoteEvent(draft, { attendees: [remoteGuest] });
+  const { client, calls } = await clientFixture(options => {
+    if (options.method === "PATCH") {
+      assert.deepEqual(Object.keys(options.data).sort(), ["description", "extendedProperties", "summary"]);
+      assert.equal(options.params.sendUpdates, "none");
+      assert.equal(options.headers["If-Match"], remote.etag);
+      remote = { ...remote, ...options.data, etag: '"renamed"' };
+    }
+    return remote;
+  });
+  const attempts = [];
+  const input = { ...draft, eventId: remote.id, summary: "Ash — WHY", description: "Ash Circle",
+    invitationOpensAt: new Date(Date.now() + 86_400_000).toISOString(), onWriteAttempt: attempt => attempts.push(attempt) };
+  assert.equal((await client.updateGoogleCalendarEvent(input)).etag, '"renamed"');
+  await client.updateGoogleCalendarEvent({ ...input, requestKey: "next-audience-revision" });
+  assert.deepEqual(calls.map(call => call.method), ["GET", "PATCH", "GET"]);
+  assert.deepEqual(attempts, [{ method: "PATCH", sendUpdates: "none" }]);
+  assert.deepEqual(remote.attendees, [remoteGuest]);
+});
+
+test("near-term copy and changes to guests, timing, location, source, Meet or permissions still notify all", async () => {
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  for (const [change, patch, remoteChanges] of [
+    ["near-term copy", { invitationOpensAt: new Date(Date.now() - 1).toISOString() }],
+    ["guest addition", { attendees: [...draft.attendees, { email: "new@example.test" }] }],
+    ["guest removal", { attendees: [] }],
+    ["time change", { end: { ...draft.end, dateTime: "2026-09-12T22:00:00-06:00" } }],
+    ["time zone", { start: { ...draft.start, timeZone: "America/Phoenix" } }],
+    ["location", { location: "New venue" }],
+    ["source", { sourceUrl: "https://members.example.test/new-place" }],
+    ["Meet", { meetingUrl: "https://meet.google.com/bcd-efgh-ijk" }],
+    ["guest permissions", {}, { guestsCanModify: true }],
+    ["unverified window", { invitationOpensAt: null }],
+  ]) {
+    let remote = remoteEvent(draft, { attendees: [{ ...draft.attendees[0], responseStatus: "accepted" }], ...remoteChanges });
+    const { client, calls } = await clientFixture(options => {
+      if (options.method === "PATCH") remote = { ...remote, ...options.data };
+      return remote;
+    });
+    const attempts = [];
+    await client.updateGoogleCalendarEvent({ ...draft, eventId: remote.id, summary: "New Circle title",
+      invitationOpensAt: future, ...patch, onWriteAttempt: attempt => attempts.push(attempt) });
+    assert.deepEqual(calls.map(c => c.method), ["GET", "PATCH"], change);
+    assert.equal(calls[1].params.sendUpdates, "all", change);
+    assert.deepEqual(attempts, [{ method: "PATCH", sendUpdates: "all" }], change);
+  }
+});
+
+test("a race changing the venue converts a silent copy retry into a material update", async () => {
+  let remote = remoteEvent();
+  const attempts = [];
+  const { client, calls } = await clientFixture(options => {
+    if (options.method !== "PATCH") return remote;
+    if (attempts.length === 1) {
+      remote = { ...remote, location: "Changed by organizer", etag: '"changed"' };
+      throw providerError(412);
+    }
+    assert.equal(options.headers["If-Match"], '"changed"');
+    remote = { ...remote, ...options.data };
+    return remote;
+  });
+  await client.updateGoogleCalendarEvent({ ...draft, summary: "New title", eventId: remote.id,
+    invitationOpensAt: new Date(Date.now() + 86_400_000).toISOString(), onWriteAttempt: attempt => attempts.push(attempt) });
+  assert.deepEqual(calls.map(c => c.method), ["GET", "PATCH", "GET", "PATCH"]);
+  assert.deepEqual(attempts.map(a => a.sendUpdates), ["none", "all"]);
+});
+
 test("a changed Google guest list is re-evaluated before any calendar write", async () => {
   const remote = remoteEvent(draft, { attendees: [{ email: "changed@example.test" }] });
   const { client, calls } = await clientFixture(() => remote);
