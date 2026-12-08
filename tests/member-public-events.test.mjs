@@ -118,14 +118,14 @@ test("public events merge into member upcoming events without weakening entitlem
   assert.match(loader, /const invitedExperienceIds = await getEligibleExplicitExperienceInvitationIds\(authUserId\)/);
   // Held profiles get only the exact IDs resolved from verified server-side
   // invitations. This does not grant general invite-only or all-member access.
-  assert.match(loader, /and \(\$\{fullExperienceAccess\} or \(experience\.visibility = 'circle' and experience\.circle_id = scope\.circle_id\)\s+or experience\.id = any\(\$\{sql\.array\(invitedExperienceIds\)\}::uuid\[\]\)\)/);
+  assert.match(loader, /and \(\$\{fullExperienceAccess\} or \(experience\.visibility = 'circle' and experience\.circle_id = any\(scope\.circle_ids\)\)\s+or experience\.id = any\(\$\{sql\.array\(invitedExperienceIds\)\}::uuid\[\]\)\)/);
   assert.match(loader, /if \(!invitedExperienceIds\.includes\(experience\.id\) \|\| \(!standingFounderInvitation && fullExperienceAccess\)\) return experience/);
   assert.match(loader, /registrationHref: null/);
-  assert.match(loader, /active_circle\.status = 'active'/);
-  assert.match(loader, /member_assignment\.assigned_at <= statement_timestamp\(\)/);
+  assert.match(loader, /private\.ruined_circle_seat_is_revealed\(lifecycle\.member_id, seat\.circle_id\)/);
+  assert.match(loader, /seat\.assigned_at <= statement_timestamp\(\)/);
   assert.match(loader, /experience\.visibility in \('public', 'all_members'\)/);
-  assert.match(loader, /experience\.visibility = 'circle' and experience\.circle_id = scope\.circle_id/);
-  assert.match(loader, /experience\.visibility = 'block' and experience\.block_id = scope\.block_id/);
+  assert.match(loader, /experience\.visibility = 'circle' and experience\.circle_id = any\(scope\.circle_ids\)/);
+  assert.match(loader, /experience\.visibility = 'block' and experience\.block_id = any\(scope\.block_ids\)/);
   assert.match(loader, /experience\.visibility = 'progression'[\s\S]*experience\.progression_level_slug = scope\.current_progression_level_slug/);
   assert.match(loader, /experience\.visibility = 'invite_only'[\s\S]*registration\.status in \('external_pending', 'registered', 'waitlisted'\)/);
   assert.match(loader, /experience\.timezone/);

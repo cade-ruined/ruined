@@ -14,6 +14,7 @@ import OperatorMemberAvatar from "@/components/platform/OperatorMemberAvatar";
 import OperatorMemberDeleteAction from "@/components/platform/OperatorMemberDeleteAction";
 import OperatorMemberArchiveAction from "@/components/platform/OperatorMemberArchiveAction";
 import OperatorMemberReferrals from "@/components/platform/OperatorMemberReferrals";
+import OperatorMemberCalendarInvitations from "@/components/platform/OperatorMemberCalendarInvitations";
 import OperatorMemberWorkspace from "@/components/platform/OperatorMemberWorkspace";
 import OperatorMemberCheckpoints from "@/components/platform/OperatorMemberCheckpoints";
 import OperatorMemberPaymentMethod from "@/components/platform/OperatorMemberPaymentMethod";
@@ -384,6 +385,8 @@ export default function OperatorMemberRecord({
           </div>
         </div>
       </section>
+
+      {access.roles.includes("ops_admin") ? <OperatorMemberCalendarInvitations key={header.memberId} memberId={header.memberId} preview={preview} /> : null}
 
       <section className="scroll-mt-36" id="community">
         <SectionHeading title="Community" />

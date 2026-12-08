@@ -325,6 +325,7 @@ export type MemberOnboardingSnapshot = {
 };
 
 export type MemberCircleSnapshot = {
+  availableCircles?: Array<{ id: string; name: string }>;
   revealStatus?: "locked" | "revealed";
   access: MemberAccessPolicy;
   block: {

@@ -63,7 +63,7 @@ export type OpsCircleSummary = {
   resources: OpsCircleResourceAssignment[];
   shaper: OpsCircleShaperAssignment | null;
   slug: string;
-  status: "active" | "archived" | "completed" | "forming";
+  status: "active" | "archived" | "completed" | "forming" | "vacant";
 };
 
 export type OpsCircleShaperAssignment = {
@@ -74,6 +74,7 @@ export type OpsCircleShaperAssignment = {
 };
 
 export type OpsCircleMemberAssignment = {
+  assignmentKind?: "primary" | "affiliation";
   membershipFunding?: "self" | "operator" | "complimentary" | "couple";
   administrativeOnboardingState?: "completed" | "in_progress" | "not_started";
   standingState?: string;
@@ -582,6 +583,35 @@ export async function revokeLiveMemberInvitations({
   });
 }
 
+export type CircleAdminChoices = {
+  foundersCircleId: string;
+  initial: string;
+  affiliations: { id: string; name: string }[];
+  unplaced: { id: string; name: string }[];
+};
+
+export async function getCircleAdminChoices(actorAuthUserId: string): Promise<CircleAdminChoices> {
+  const { FOUNDERS_CIRCLE_ID } = await import("./experience-member-access");
+  return getBillingDatabase().begin(async tx => {
+    await requireOpsAdmin(tx, actorAuthUserId);
+    const [naming] = await tx`select chr(65 + next_index) as initial from private.circle_naming_sequence where singleton`;
+    const people = await tx<Array<{id: string; name: string; affiliate: boolean; unplaced: boolean}>>`
+      select m.id, coalesce(nullif(trim(p.preferred_name),''),nullif(trim(p.display_name),''),m.email) as name,
+        private.ruined_circle_affiliation_eligible(m.id) as affiliate,
+        l.administrative_onboarding_state='completed' and l.program_state in ('onboarding','active')
+          and (l.standing_state='active' or (l.standing_state='cancellation_requested' and l.cancellation_effective_at>statement_timestamp()))
+          and (private.ruined_member_has_complimentary_funding(m.id) or
+            (coalesce(private.ruined_member_shared_billing_state(m.id),l.billing_state)='active' and m.membership_state='active'))
+          and not exists(select 1 from circle_member_assignments a where a.member_id=m.id
+            and a.assignment_kind='primary' and a.ended_at is null) as unplaced
+      from ruined_members m join member_lifecycle l on l.member_id=m.id
+      left join person_profiles p on p.person_id=m.person_id
+      where m.deleted_at is null and l.account_state='active' order by name,m.id`;
+    return { foundersCircleId: FOUNDERS_CIRCLE_ID, initial: naming.initial, affiliations: people.filter(p => p.affiliate).map(({id,name}) => ({id,name})),
+      unplaced: people.filter(p => p.unplaced).map(({id,name}) => ({id,name})) };
+  });
+}
+
 export async function createCircle({
   actorAuthUserId,
   name: nameValue,
@@ -599,6 +629,12 @@ export async function createCircle({
         `Circle names must be between 2 and ${MAX_CIRCLE_NAME_LENGTH} characters.`,
       );
     }
+
+    const [naming] = await tx`select chr(65 + next_index) as initial from private.circle_naming_sequence where singleton for update`;
+    if (!name.toUpperCase().startsWith(naming.initial)) {
+      throw new OpsRepositoryError("conflict", `The next Circle name must start with ${naming.initial}.`);
+    }
+    await tx`update private.circle_naming_sequence set next_index=(next_index+1)%26 where singleton`;
 
     const circleRows = await tx<
       Array<{
@@ -785,6 +821,7 @@ export async function getOpsCircleMemberAssignments(
       cancellation_effective_at: Date | string | null;
       assigned_at: Date | string;
       assignment_id: string;
+      assignment_kind: "primary" | "affiliation";
       billing_state: OpsCircleMemberAssignment["billingState"];
       circle_id: string;
       email: string;
@@ -794,6 +831,7 @@ export async function getOpsCircleMemberAssignments(
     }>>`
       select
         assignment.id::text as assignment_id,
+        coalesce(to_jsonb(assignment)->>'assignment_kind','primary') as assignment_kind,
         assignment.assigned_at,
         assignment.circle_id,
         assignment.member_id,
@@ -828,6 +866,7 @@ export async function getOpsCircleMemberAssignments(
     return rows.map((row) => ({
       accountState: row.account_state,
       assignedAt: new Date(row.assigned_at).toISOString(),
+      assignmentKind: row.assignment_kind,
       membershipFunding: row.operator_funded ? "operator" : row.complimentary_funded ? "complimentary" : "self",
       administrativeOnboardingState: row.administrative_onboarding_state,
       standingState: row.standing_state,
@@ -2120,7 +2159,11 @@ type CirclePlacementInput = {
   reviewId?: string;
 };
 
+export type LastSeatChoice = "archive" | "vacant" | "replace";
+
 type CircleTransferInput = {
+  lastSeatChoice?: LastSeatChoice;
+  replacementMemberId?: string;
   actorAuthUserId: string;
   assignmentId: string;
   fromCircleId: string;
@@ -2162,6 +2205,7 @@ async function lockCirclePlacementMembers(tx: postgres.TransactionSql, memberId:
     const placements = await tx<LockedCirclePlacement[]>`
       select member_id::text, id::text, circle_id from circle_member_assignments
       where member_id in (${memberId}::uuid, ${partnerId}::uuid) and ended_at is null
+        and coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary')='primary'
       order by member_id, id for update`;
     return { partnerId, placements };
   } catch (error) {
@@ -2194,27 +2238,40 @@ async function lockCirclePlacementDestinations(tx: postgres.TransactionSql, sour
 }
 
 export async function assignMemberToCircle(input: CirclePlacementInput): Promise<OpsCircleAssignmentResult> {
-  const { actorAuthUserId } = input;
-  const sql = getBillingDatabase();
-  return sql.begin(async (tx) => {
+  return (await assignCircleMembers({ ...input, memberIds: [input.memberId] }))[0];
+}
+
+export async function assignCircleMembers(input: Omit<CirclePlacementInput, "memberId"> & { memberIds: string[] }): Promise<OpsCircleAssignmentResult[]> {
+  if (!input.memberIds.length || input.memberIds.length > 100 || !input.memberIds.every(id => UUID_PATTERN.test(id))) {
+    throw new OpsRepositoryError("invalid_request", "Choose the members to place.");
+  }
+  return getBillingDatabase().begin(async tx => {
     await tx`select pg_advisory_xact_lock(hashtext('ruined-operator-admins'), 1)`;
-    await requireOpsAdmin(tx, actorAuthUserId);
-    if (!UUID_PATTERN.test(input.memberId) || !UUID_PATTERN.test(input.circleId)) {
-      throw new OpsRepositoryError("invalid_request", "Choose a valid member and Circle.");
+    await requireOpsAdmin(tx, input.actorAuthUserId);
+    const results: OpsCircleAssignmentResult[] = [];
+    for (const memberId of [...new Set(input.memberIds.map(id => id.toLowerCase()))].sort()) {
+      results.push(await placeCircleMemberAndPartner(tx, { ...input, memberId }));
     }
-    const memberId = input.memberId.toLowerCase();
-    const circleId = input.circleId.toLowerCase();
-    const { partnerId, placements } = await lockCirclePlacementMembers(tx, memberId);
-    const partnerPlacement = placements.find((placement) => placement.member_id === partnerId);
-    if (partnerPlacement && partnerPlacement.circle_id !== circleId) {
-      throw new OpsRepositoryError("conflict", "Couples share a Circle. Choose the partner’s current Circle, or transfer them together from their existing Circle.");
-    }
-    await lockCirclePlacementDestinations(tx, null, circleId);
-    if (partnerId && !partnerPlacement) {
-      await assignMemberToCircleInTransaction(tx, { ...input, memberId: partnerId, circleId, reviewId: undefined });
-    }
-    return assignMemberToCircleInTransaction(tx, { ...input, memberId, circleId });
+    return results;
   }).catch(rethrowCirclePlacementConflict);
+}
+
+async function placeCircleMemberAndPartner(tx: postgres.TransactionSql, input: CirclePlacementInput) {
+  if (!UUID_PATTERN.test(input.memberId) || !UUID_PATTERN.test(input.circleId)) {
+    throw new OpsRepositoryError("invalid_request", "Choose a valid member and Circle.");
+  }
+  const memberId = input.memberId.toLowerCase();
+  const circleId = input.circleId.toLowerCase();
+  const { partnerId, placements } = await lockCirclePlacementMembers(tx, memberId);
+  const partnerPlacement = placements.find((placement) => placement.member_id === partnerId);
+  if (partnerPlacement && partnerPlacement.circle_id !== circleId) {
+    throw new OpsRepositoryError("conflict", "Couples share a Circle. Choose the partner’s current Circle, or transfer them together from their existing Circle.");
+  }
+  await lockCirclePlacementDestinations(tx, null, circleId);
+  if (partnerId && !partnerPlacement) {
+    await assignMemberToCircleInTransaction(tx, { ...input, memberId: partnerId, circleId, reviewId: undefined });
+  }
+  return assignMemberToCircleInTransaction(tx, { ...input, memberId, circleId });
 }
 
 async function assignMemberToCircleInTransaction(tx: postgres.TransactionSql, {
@@ -2273,7 +2330,7 @@ async function assignMemberToCircleInTransaction(tx: postgres.TransactionSql, {
     select id::text, circle_id, assigned_at
     from circle_member_assignments
     where member_id = ${memberId}::uuid
-      and ended_at is null
+      and ended_at is null and coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary')='primary'
     limit 1
     for update
   `;
@@ -2305,10 +2362,11 @@ async function assignMemberToCircleInTransaction(tx: postgres.TransactionSql, {
   if (!circle) {
     throw new OpsRepositoryError("not_found", "That Circle could not be found.");
   }
-  if (circle.status !== "forming" && circle.status !== "active") {
+  if (!["active","forming","vacant"].includes(circle.status)) {
     throw new OpsRepositoryError("conflict", "That Circle is not accepting members.");
   }
 
+  await endDestinationAffiliation(tx, circleId, memberId, actorAuthUserId);
   const [count] = await tx<Array<{ projected_count: number }>>`
     select private.ruined_circle_participant_count(${circleId}::uuid) + case when exists (
       select 1 from circle_staff_assignments staff join platform_users viewer on viewer.auth_user_id = staff.auth_user_id
@@ -2332,6 +2390,7 @@ async function assignMemberToCircleInTransaction(tx: postgres.TransactionSql, {
     returning id::text, circle_id, member_id, assigned_at
   `;
   const assignment = assignmentRows[0];
+  if (circle.status === "vacant") await resumeVacantCircle(tx, circleId);
   if (!assignment) throw new Error("The Circle assignment could not be created.");
   if (approvedReviewId) await tx`update circle_placement_reviews set status = 'placed' where id = ${approvedReviewId}::uuid and status = 'approved'`;
 
@@ -2386,7 +2445,7 @@ export async function transferMemberToCircle(input: CircleTransferInput): Promis
 
 async function transferMemberToCircleInTransaction(tx: postgres.TransactionSql, {
   actorAuthUserId, assignmentId, fromCircleId: sourceId, memberId: normalizedMemberId,
-  toCircleId: destinationId, exceptionReason, reviewId,
+  toCircleId: destinationId, exceptionReason, reviewId, lastSeatChoice, replacementMemberId,
 }: CircleTransferInput): Promise<OpsCircleTransferResult> {
   const memberRows = await tx<Array<{
     account_state: string; billing_state: string; membership_state: string; program_state: string;
@@ -2413,6 +2472,7 @@ async function transferMemberToCircleInTransaction(tx: postgres.TransactionSql, 
   const assignmentRows = await tx<Array<{ id: string; circle_id: string }>>`
     select id::text, circle_id from circle_member_assignments
     where member_id = ${normalizedMemberId}::uuid and ended_at is null
+      and coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary')='primary'
     for update
   `;
   const previous = assignmentRows[0];
@@ -2428,7 +2488,7 @@ async function transferMemberToCircleInTransaction(tx: postgres.TransactionSql, 
   const source = circleRows.find((circle) => circle.id === sourceId);
   const destination = circleRows.find((circle) => circle.id === destinationId);
   if (!source || !destination) throw new OpsRepositoryError("not_found", "One of these Circles could not be found. Refresh before transferring.");
-  if (destination.status !== "forming" && destination.status !== "active") {
+  if (!["forming","active","vacant"].includes(destination.status)) {
     throw new OpsRepositoryError("conflict", "The destination Circle is not accepting members.");
   }
   const countRows = await tx<Array<{ circle_id: string; active_members: number | string }>>`
@@ -2436,6 +2496,7 @@ async function transferMemberToCircleInTransaction(tx: postgres.TransactionSql, 
     where circle_id in (${sourceId}::uuid, ${destinationId}::uuid) and ended_at is null
     group by circle_id
   `;
+  await endDestinationAffiliation(tx, destinationId, normalizedMemberId, actorAuthUserId);
   const [count] = await tx<Array<{ projected_count: number }>>`
     select private.ruined_circle_participant_count(${destinationId}::uuid) + case when exists (
       select 1 from circle_staff_assignments staff join platform_users viewer on viewer.auth_user_id = staff.auth_user_id
@@ -2464,15 +2525,11 @@ async function transferMemberToCircleInTransaction(tx: postgres.TransactionSql, 
   const assignment = newRows[0];
   if (!assignment) throw new Error("The transfer could not be saved.");
   if (approvedReviewId) await tx`update circle_placement_reviews set status = 'placed' where id = ${approvedReviewId}::uuid and status = 'approved'`;
-  const archiveSource = source.status === "active" && sourceCount === 1;
-  if (archiveSource) {
-    // Preserve existing empty-source/Block reconciliation, with Circle then
-    // Block locks before any Calendar queue locks are acquired.
-    await tx`
-      update circles set status = 'archived', ends_at = statement_timestamp(), updated_at = statement_timestamp()
-      where id = ${sourceId}::uuid and status = 'active'
-    `;
-  }
+  if (destination.status === "vacant") await resumeVacantCircle(tx, destinationId);
+  const sourceStatus = await decideLastSeat(tx, {
+    actorAuthUserId, circleId: sourceId, departingMemberId: normalizedMemberId,
+    status: source.status, remaining: sourceCount - 1, choice: lastSeatChoice, replacementMemberId,
+  });
   const blockRows = await tx<Array<{ block_id: string; block_status: OpsBlockStatus }>>`
     select assignment.block_id, membership_block.status as block_status
     from block_circle_assignments assignment
@@ -2483,7 +2540,7 @@ async function transferMemberToCircleInTransaction(tx: postgres.TransactionSql, 
   const result: OpsCircleTransferResult = {
     assignedAt: assignment.assigned_at.toISOString(), circleId: destinationId,
     fromBlockId: blockRows[0]?.block_id ?? null, fromBlockStatus: blockRows[0]?.block_status ?? null,
-    fromCircleId: sourceId, fromCircleStatus: archiveSource ? "archived" : source.status,
+    fromCircleId: sourceId, fromCircleStatus: sourceStatus,
     id: assignment.id, memberId: normalizedMemberId, previousAssignmentId: assignmentId,
   };
   for (const circle of circleRows) {
@@ -2500,8 +2557,11 @@ async function transferMemberToCircleInTransaction(tx: postgres.TransactionSql, 
 export async function endMemberCircleAssignment({
   actorAuthUserId,
   circleId,
-  memberId,
+  memberId, assignmentId, lastSeatChoice, replacementMemberId,
 }: {
+  assignmentId?: string;
+  lastSeatChoice?: LastSeatChoice;
+  replacementMemberId?: string;
   actorAuthUserId: string;
   circleId?: string;
   memberId: string;
@@ -2532,13 +2592,16 @@ export async function endMemberCircleAssignment({
       throw new OpsRepositoryError("not_found", "That member could not be found.");
     }
 
+    if (assignmentId && !/^[1-9][0-9]{0,18}$/.test(assignmentId)) throw new OpsRepositoryError("invalid_request", "Choose a valid Circle seat.");
     const assignmentRows = await tx<
-      Array<{ circle_id: string; id: string; member_id: string }>
+      Array<{ circle_id: string; id: string; member_id: string; assignment_kind: string }>
     >`
-      select id::text, circle_id, member_id
+      select id::text, circle_id, member_id, coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary') as assignment_kind
       from circle_member_assignments
       where member_id = ${memberId}::uuid
         and ended_at is null
+        and (${assignmentId ?? null}::text is null or id::text=${assignmentId ?? null})
+        and (${assignmentId ?? null}::text is not null or coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary')='primary')
       limit 1
       for update
     `;
@@ -2592,23 +2655,14 @@ export async function endMemberCircleAssignment({
     await markCalendarAudiencesPendingForCircle(tx, {
       actorAuthUserId,
       circleId: assignment.circle_id,
+      ...(assignment.assignment_kind === "affiliation" ? {additionalSeatOnly: true} : {}),
     });
 
-    const archiveCircle =
-      circle.status === "active" && activeMembers === 1;
-    if (archiveCircle) {
-      await tx`
-        update circles
-        set
-          status = 'archived',
-          ends_at = statement_timestamp(),
-          updated_at = statement_timestamp()
-        where id = ${assignment.circle_id}::uuid
-          and status = 'active'
-      `;
-    }
-
-    const blockRows = archiveCircle
+    const finalStatus = await decideLastSeat(tx, {
+      actorAuthUserId, circleId: assignment.circle_id, departingMemberId: memberId,
+      status: circle.status, remaining: activeMembers - 1, choice: lastSeatChoice, replacementMemberId,
+    });
+    const blockRows = finalStatus !== circle.status
       ? await tx<Array<{ block_id: string; block_status: OpsBlockStatus }>>`
           select
             assignment.block_id,
@@ -2627,10 +2681,80 @@ export async function endMemberCircleAssignment({
       blockId: block?.block_id ?? null,
       blockStatus: block?.block_status ?? null,
       circleId: assignment.circle_id,
-      circleStatus: archiveCircle ? "archived" : circle.status,
+      circleStatus: finalStatus,
       endedAt: ended.ended_at.toISOString(),
       id: assignment.id,
       memberId: assignment.member_id,
     };
   });
+}
+
+async function resumeVacantCircle(tx: postgres.TransactionSql, circleId: string) {
+  await tx`update circles set status='active', ends_at=null, updated_at=statement_timestamp()
+    where id=${circleId}::uuid and status='vacant'`;
+}
+
+async function endDestinationAffiliation(tx: postgres.TransactionSql, circleId: string, memberId: string, actor: string) {
+  const [existing] = await tx`select id from circle_member_assignments where member_id=${memberId}::uuid
+    and circle_id=${circleId}::uuid and ended_at is null
+    and coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary')='affiliation' for update`;
+  if (!existing) return;
+  await tx`update circle_member_assignments set ended_at=statement_timestamp(),end_reason='primary_placement',ended_by_auth_user_id=${actor}::uuid
+    where member_id=${memberId}::uuid and circle_id=${circleId}::uuid and ended_at is null
+      and coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary')='affiliation'`;
+}
+
+async function decideLastSeat(tx: postgres.TransactionSql, input: {
+  actorAuthUserId: string; circleId: string; departingMemberId: string; status: OpsCircleSummary["status"];
+  remaining: number; choice?: LastSeatChoice; replacementMemberId?: string;
+}): Promise<OpsCircleSummary["status"]> {
+  if (input.remaining > 0 || !["active","forming"].includes(input.status)) return input.status;
+  const { choice } = input;
+  if (!choice || !["archive","vacant","replace"].includes(choice)) {
+    throw new OpsRepositoryError("conflict", "This will remove the last member. Choose a replacement founder or admin, keep the Circle vacant, or archive it.");
+  }
+  if (choice === "replace") {
+    if (!input.replacementMemberId || input.departingMemberId.toLowerCase() === input.replacementMemberId.toLowerCase() || !UUID_PATTERN.test(input.replacementMemberId)) {
+      throw new OpsRepositoryError("invalid_request", "Choose a different founder or admin to remain in this Circle.");
+    }
+    await createCircleAffiliation(tx, input.actorAuthUserId, input.circleId, input.replacementMemberId);
+    return input.status;
+  }
+  const status = choice === "archive" ? "archived" : input.status === "forming" ? "forming" : "vacant";
+  if (status !== input.status) {
+    await tx`update circles set status=${status}, ends_at=statement_timestamp(), updated_at=statement_timestamp()
+      where id=${input.circleId}::uuid and status=${input.status}`;
+  }
+  await writeOpsAudit(tx, { actorAuthUserId: input.actorAuthUserId, action: "circle.last_seat_decided",
+    subjectType: "circle", subjectId: input.circleId, after: { status, choice } });
+  return status;
+}
+
+export async function addCircleAffiliation(input: { actorAuthUserId: string; circleId: string; memberId: string; exceptionReason?: string }) {
+  if (![input.memberId,input.circleId].every(id=>UUID_PATTERN.test(id))) throw new OpsRepositoryError("invalid_request","Choose a member and Circle.");
+  return getBillingDatabase().begin(async tx => {
+    await tx`select pg_advisory_xact_lock(hashtext('ruined-operator-admins'), 1)`;
+    await requireOpsAdmin(tx,input.actorAuthUserId);
+    return createCircleAffiliation(tx,input.actorAuthUserId,input.circleId,input.memberId,input.exceptionReason);
+  });
+}
+
+async function createCircleAffiliation(tx: postgres.TransactionSql, actor: string, circleId: string, memberId: string, exceptionReason?: string) {
+  const [target] = await tx`select status,capacity from circles where id=${circleId}::uuid for update`;
+  if (!target || !["forming","active","vacant"].includes(target.status)) throw new OpsRepositoryError("conflict","Choose an open or vacant Circle.");
+  const [member] = await tx`select id from ruined_members where id=${memberId}::uuid and private.ruined_circle_affiliation_eligible(id) for update`;
+  if (!member) throw new OpsRepositoryError("conflict","Choose an active founder or member administrator.");
+  const [existing] = await tx`select id from circle_member_assignments where circle_id=${circleId}::uuid and member_id=${memberId}::uuid and ended_at is null`;
+  if (existing) return { created: false, id: String(existing.id) };
+  const [count] = await tx`select private.ruined_circle_participant_count(${circleId}::uuid) + case when exists(
+    select 1 from circle_staff_assignments staff join platform_users account on account.auth_user_id=staff.auth_user_id
+    where account.member_id=${memberId}::uuid and staff.circle_id=${circleId}::uuid and staff.ended_at is null and staff.role_slug='circle_leader'
+    ) then 0 else 1 end as total`;
+  await approveCirclePlacement(tx,{actor,circleId,memberId,capacity:target.capacity,projectedCount:count.total,exceptionReason});
+  const [seat] = await tx`insert into circle_member_assignments(circle_id,member_id,assigned_by_auth_user_id,assignment_kind)
+    values(${circleId}::uuid,${memberId}::uuid,${actor}::uuid,'affiliation') returning id::text`;
+  if (target.status==='vacant') await resumeVacantCircle(tx,circleId);
+  await markCalendarAudiencesPendingForCircle(tx,{actorAuthUserId:actor,circleId,additionalSeatOnly:true});
+  await writeOpsAudit(tx,{actorAuthUserId:actor,action:"circle.affiliation_added",subjectType:"member",subjectId:memberId,after:{circleId,assignmentId:seat.id}});
+  return { created: true, id: String(seat.id) };
 }

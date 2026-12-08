@@ -270,6 +270,7 @@ test("the Sheet worker route stays private without a second membership cron owne
   assert.deepEqual(
     crons.toSorted(byPath),
     [
+      { path: "/api/internal/communications/graduations", schedule: "*/5 * * * *" },
       { path: "/api/internal/communications/member-lifecycle", schedule: "*/5 * * * *" },
       { path: "/api/internal/communications/member-email", schedule: "*/5 * * * *" },
       { path: "/api/internal/communications/member-sms", schedule: "*/5 * * * *" },

@@ -15,10 +15,15 @@ export async function readOpsDeliveryAttention(tx: Database, access: { authUserI
     from support_tickets
     where ${access.isAdmin} and status in ('open', 'in_progress')
     union all
-    select 'calendar', count(*)::int, min(link.updated_at)
+    select case when link.status='failed' or to_jsonb(link)->>'livemode' is null
+      then 'calendar_review' else 'calendar_queued' end, count(*)::int, min(link.updated_at)
     from experience_calendar_links link
     join experiences experience on experience.id = link.experience_id
-    where (link.status in ('pending_create','pending_update','pending_cancel','failed')
+    where (link.status='failed'
+      or (link.status in ('pending_create','pending_update','pending_cancel') and (
+        experience.status='cancelled' or (experience.status='archived' and experience.cancelled_at is not null)
+        or (experience.status='published' and coalesce(experience.ends_at,experience.starts_at+interval '1 hour') > statement_timestamp())
+      ))
       or (link.status = 'active' and to_jsonb(link)->>'livemode' is null))
       and (${access.isAdmin} or exists (
         select 1 from circle_staff_assignments assignment
@@ -29,11 +34,13 @@ export async function readOpsDeliveryAttention(tx: Database, access: { authUserI
           and assignment.role_slug in ('guide','circle_leader')
           and assignment.ended_at is null and assignment.assigned_at <= statement_timestamp()
       ))
+    group by case when link.status='failed' or to_jsonb(link)->>'livemode' is null
+      then 'calendar_review' else 'calendar_queued' end
   `;
   return rows.filter(row => Number(row.count) > 0).map(row => ({
     count: Number(row.count), oldestAt: iso(row.oldest_at),
     href: row.kind === "support" ? "/ops/support" : "/ops/experiences",
-    label: row.kind === "support" ? "Support needs a reply" : "Calendar updates need attention",
+    label: row.kind === "support" ? "Support needs a reply" : row.kind === "calendar_queued" ? "Calendar updates queued" : "Calendar updates need review",
   }));
 }
 
@@ -61,6 +68,11 @@ export type DeliveryHealthSnapshot = {
 
 export async function readOpsDeliveryHealth(tx: Database, modes: { calendar: boolean | null; stripe: boolean | null }) {
   const rows = await tx<Array<Omit<DeliveryHealthSnapshot, "support_failed" | "support_pending" | "support_oldest">>>`
+    with calendar_work as (
+      select link.*, (experience.status='cancelled' or (experience.status='archived' and experience.cancelled_at is not null)
+        or (experience.status='published' and coalesce(experience.ends_at,experience.starts_at+interval '1 hour') > statement_timestamp())) as actionable
+      from experience_calendar_links link join experiences experience on experience.id=link.experience_id
+    )
     select statement_timestamp() as checked_at,
       (select max(last_signed_in_at) from platform_users) as last_identity_at,
       (select max(processed_at) from stripe_webhook_events where status='processed' and livemode=${modes.stripe}::boolean) as last_stripe_at,
@@ -74,8 +86,8 @@ export async function readOpsDeliveryHealth(tx: Database, modes: { calendar: boo
       (select max(sent_at) from support_email_deliveries where status='sent') as last_support_at,
       (select max(last_synced_at) from experience_calendar_links link where (to_jsonb(link)->>'livemode')::boolean=${modes.calendar}) as last_calendar_at,
       (select count(*)::int from experience_calendar_links link where status='failed' and (to_jsonb(link)->>'livemode')::boolean=${modes.calendar}) as calendar_failed,
-      (select count(*)::int from experience_calendar_links link where status in ('pending_create','pending_update','pending_cancel') and (to_jsonb(link)->>'livemode')::boolean=${modes.calendar}) as calendar_pending,
-      (select min(updated_at) from experience_calendar_links link where status in ('pending_create','pending_update','pending_cancel') and (to_jsonb(link)->>'livemode')::boolean=${modes.calendar}) as calendar_oldest,
+      (select count(*)::int from calendar_work link where actionable and status in ('pending_create','pending_update','pending_cancel') and (to_jsonb(link)->>'livemode')::boolean=${modes.calendar}) as calendar_pending,
+      (select min(greatest(updated_at,next_reconcile_at)) from calendar_work link where actionable and status in ('pending_create','pending_update','pending_cancel') and next_reconcile_at <= statement_timestamp() and (to_jsonb(link)->>'livemode')::boolean=${modes.calendar}) as calendar_oldest,
       (select count(*)::int from experience_calendar_links link where status <> 'cancelled' and to_jsonb(link)->>'livemode' is null) as calendar_unbound
   `;
   const supportRows = await tx<SupportDeliveryRow[]>`
@@ -118,6 +130,6 @@ export function buildOpsHealthServices(snapshot: DeliveryHealthSnapshot, config:
     service({ configured: config.stripe && config.stripeMode !== null, label: "Stripe", detail: "Billing activates from verified payment events, not the checkout return page.", evidenceLabel: "Last processed webhook", lastSucceededAt: iso(snapshot.last_stripe_at), mode: config.stripeMode === null ? null : config.stripeMode ? "live" : "test", pendingCount: snapshot.stripe_pending, failureCount: snapshot.stripe_failed, oldestPendingAt: iso(snapshot.stripe_oldest), href: "/ops/members?filter=attention" }),
     service({ configured: true, label: "In-app notifications", detail: "Member inbox records only. This is not email-delivery evidence.", evidenceLabel: "Last recorded publication", lastSucceededAt: iso(snapshot.last_notification_at), mode: null, pendingCount: snapshot.notification_pending, failureCount: snapshot.notification_failed, oldestPendingAt: iso(snapshot.notification_oldest), href: "/ops/notifications" }),
     service({ configured: config.support, label: "Support email", detail: "Sent means the email provider accepted it; inbox delivery is not confirmed here.", evidenceLabel: "Last provider acceptance", lastSucceededAt: iso(snapshot.last_support_at), mode: null, pendingCount: snapshot.support_pending, failureCount: snapshot.support_failed, oldestPendingAt: iso(snapshot.support_oldest), href: "/ops/support" }),
-    service({ configured: config.calendar && config.calendarMode !== null, label: "Google Calendar", detail: snapshot.calendar_unbound > 0 ? `${snapshot.calendar_unbound} existing Calendar link(s) need their environment verified before automatic sync.` : "Recorded syncs are historical evidence, not a live provider connection check.", evidenceLabel: "Last recorded sync", lastSucceededAt: iso(snapshot.last_calendar_at), mode: config.calendarMode === null ? null : config.calendarMode ? "live" : "test", pendingCount: snapshot.calendar_pending, failureCount: snapshot.calendar_failed + snapshot.calendar_unbound, oldestPendingAt: iso(snapshot.calendar_oldest), href: "/ops/experiences" }),
+    service({ configured: config.calendar && config.calendarMode !== null, label: "Google Calendar", detail: snapshot.calendar_unbound > 0 ? `${snapshot.calendar_unbound} existing Calendar link(s) need their environment verified before automatic sync.` : "Queued updates run automatically. Future invitation windows are not failures. Recorded syncs are historical evidence, not a live provider connection check.", evidenceLabel: "Last recorded sync", lastSucceededAt: iso(snapshot.last_calendar_at), mode: config.calendarMode === null ? null : config.calendarMode ? "live" : "test", pendingCount: snapshot.calendar_pending, failureCount: snapshot.calendar_failed + snapshot.calendar_unbound, oldestPendingAt: iso(snapshot.calendar_oldest), href: "/ops/experiences" }),
   ];
 }

@@ -34,7 +34,7 @@ type CircleOption = {
   name: string;
   resources: ResourceAssignment[];
   shaper: ShaperAssignment | null;
-  status: "active" | "archived" | "completed" | "forming";
+  status: "active" | "archived" | "completed" | "forming" | "vacant";
 };
 
 type Notice = { kind: "error" | "success"; text: string } | null;

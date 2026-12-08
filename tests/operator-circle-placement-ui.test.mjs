@@ -248,8 +248,8 @@ test("Circle and Foundations placement links reach the exposed form, not the mem
   assert.equal(attr(find(tree, "a", (node) => text(node) === "Place members"), "href"), "#assign-member");
   assert.ok(byId(tree, `circle-${circle.id}`));
   const foundations = parseFragment(renderToStaticMarkup(React.createElement(OpsSection, { canPlaceMembers: true, configuration: {}, dashboard, section: "foundations" })));
-  assert.equal(attr(find(foundations, "a", (node) => text(node).includes("Place members")), "href"), "/ops/circles#assign-member");
   assert.ok(find(foundations, "a", (node) => attr(node, "href") === `/ops/circles?memberId=${member.memberId}#assign-member`));
+  assert.doesNotMatch(text(foundations), /Choose a Circle before completion/);
 });
 
 test("non-admin Circle snapshot explains placement authority without offering a dead placement link", () => {
@@ -271,7 +271,7 @@ test("Foundations placement links are available only to Administrators, includin
     role = nextRole;
     const tree = parseFragment(renderToStaticMarkup(await Page()));
     const links = elements(tree).filter((node) => node.tagName === "a" && attr(node, "href")?.startsWith("/ops/circles"));
-    if (role === "ops_admin") assert.equal(links.length, 2);
+    if (role === "ops_admin") assert.equal(links.length, 1);
     else {
       assert.equal(links.length, 0);
       assert.match(text(tree), /An Administrator can place this member/);
@@ -279,6 +279,25 @@ test("Foundations placement links are available only to Administrators, includin
   }
   const defaultAccess = parseFragment(renderToStaticMarkup(React.createElement(OpsSection, { configuration: {}, dashboard, section: "foundations" })));
   assert.equal(find(defaultAccess, "a", (node) => attr(node, "href")?.startsWith("/ops/circles")), undefined);
+});
+
+test("Foundations keeps learning status separate from Circle placement and shows completed members without expanding a panel", () => {
+  const members = [
+    { ...member, memberId: "completed", name: "Completed Member", circleName: null, foundationsState: "completed", foundationsProgress: 100 },
+    { ...member, memberId: "moving", name: "Learning Member", circleName: null, foundationsState: "in_progress", foundationsProgress: 50 },
+    { ...member, memberId: "new", name: "New Member", circleName: "Circle One", foundationsState: "not_started", foundationsProgress: 0 },
+  ];
+  const tree = parseFragment(renderToStaticMarkup(React.createElement(OpsSection, {
+    canPlaceMembers: true, configuration: {}, dashboard: { ...dashboard, members }, section: "foundations",
+  })));
+  assert.match(text(tree), /3 members · 1 in progress · 1 not started · 1 completed/);
+  for (const [group, memberId] of [["in-progress", "moving"], ["not-started", "new"], ["completed", "completed"]]) {
+    const section = find(tree, "section", node => attr(node, "aria-labelledby") === `foundations-${group}`);
+    assert.ok(byId(section, `member-foundations-${memberId}`), `${memberId} is in its actual learning group`);
+    assertNotCollapsed(byId(section, `member-foundations-${memberId}`));
+  }
+  assert.doesNotMatch(text(tree), /Circle needed|Choose a Circle before completion|Moving/);
+  assert.match(text(tree), /In-progress percentages reflect tracked online work/);
 });
 
 const rosterAssignment = {
@@ -325,6 +344,7 @@ function circlePageFixture(overrides = {}) {
       getOpsCircleSummaries: async (actor) => { read("circles", actor); return [circle]; },
       getOpsCircleManagementOptions: async (actor) => { read("options", actor); return { resources: [], shapers: [] }; },
       getOpsCircleMemberAssignments: async (actor) => { read("roster", actor); return state.assignments; },
+      getCircleAdminChoices: async (actor) => { read("admin-choices", actor); return { initial: "B", foundersCircleId: "ash", affiliations: [], unplaced: [] }; },
     },
     "@/lib/platform/repository": { getOperatorMemberDirectoryPage: async (actor, input) => {
       if (input.memberId !== undefined) {
@@ -417,7 +437,7 @@ test("Circle route resolves a selected member outside the candidate page without
 
 test("Circle administration fails closed when required roster, options, directory or selected-member loads fail", async (t) => {
   t.mock.method(console, "error", () => {});
-  for (const failAt of ["circles", "options", "roster", "directory", "directory-null", "selected-member"]) {
+  for (const failAt of ["circles", "options", "roster", "directory", "directory-null", "selected-member", "admin-choices"]) {
     const fixture = circlePageFixture({ failAt, candidates: [] });
     const { manager, tree } = await fixture.draw({ memberId: member.memberId });
     assert.equal(manager, undefined, `no management controls on ${failAt} failure`);

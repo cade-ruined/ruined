@@ -45,7 +45,7 @@ test("full migration chain preserves funding, service departure, capacity approv
     assert.match(definition, /ruined_member_shared_billing_state\(member.id\)/, signature);
   }
   const circleAccess = (await db.query("select pg_get_functiondef('private.ruined_current_active_access_block_id()'::regprocedure) as body")).rows[0].body;
-  assert.match(circleAccess, /ruined_current_circle_is_revealed\(\)/);
+  assert.match(circleAccess, /ruined_circle_seat_is_revealed\(member_assignment.member_id, member_assignment.circle_id\)/);
   assert.match(circleAccess, /ruined_current_active_access_member_id\(\)/);
   function wrap(engine) {
     const sql = async (strings, ...values) => {

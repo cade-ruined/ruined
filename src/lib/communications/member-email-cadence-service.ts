@@ -106,7 +106,14 @@ async function managementPlans(tx:ManagementTx,filter:{id?:string;eventId?:strin
     jsonb_build_object('id',event.id,'title',event.title,'startsAt',event.starts_at,'endsAt',event.ends_at,
       'timeZone',event.timezone,'version',event.version::text,'visibility',event.visibility,'circle_id',event.circle_id,
       'block_id',event.block_id,'progression_level_slug',event.progression_level_slug,
-      'registration_mode',event.registration_mode,'kind',event.kind) as "currentEvent",
+      'registration_mode',event.registration_mode,'kind',event.kind,
+      'circleName',(select circle.name from circles circle where circle.id=event.circle_id),
+      'callType',case when event.kind='weekly_call' and event.metadata->'badge_credit'->>'track'='membership'
+        and event.metadata->'badge_credit'->>'stage' in ('see','face','cut','grow') then upper(event.metadata->'badge_credit'->>'stage')
+      when event.kind='circle_meeting' and event.metadata->'badge_credit'->>'track'='circle'
+        and event.metadata->'badge_credit'->>'stage' in ('why','implementation') then
+          case event.metadata->'badge_credit'->>'stage' when 'why' then 'WHY' else 'BUILD' end
+      else null end) as "currentEvent",
     event.status as "eventStatus",(event.cancelled_at is not null) as cancelled,
     (select jsonb_build_object('sent',count(*) filter(where status='sent'),
       'pending',count(*) filter(where status in ('pending','sending')),'failed',count(*) filter(where status='failed'),

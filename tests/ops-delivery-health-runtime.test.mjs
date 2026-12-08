@@ -31,8 +31,8 @@ async function fixture() {
     create table member_notifications(channel text, status text, delivered_at timestamptz, sent_at timestamptz, scheduled_for timestamptz);
     create table support_tickets(status text, updated_at timestamptz);
     create table support_email_deliveries(status text, attempts int default 0, last_error text, first_attempt_at timestamptz, available_at timestamptz, locked_at timestamptz, sent_at timestamptz);
-    create table experiences(id uuid primary key, circle_id uuid);
-    create table experience_calendar_links(experience_id uuid, livemode boolean, status text, updated_at timestamptz, last_synced_at timestamptz);
+    create table experiences(id uuid primary key, circle_id uuid,status text default 'published',starts_at timestamptz default now()+interval '1 day',ends_at timestamptz,cancelled_at timestamptz);
+    create table experience_calendar_links(experience_id uuid, livemode boolean, status text, updated_at timestamptz, last_synced_at timestamptz,next_reconcile_at timestamptz default now());
     create table circle_staff_assignments(auth_user_id uuid, circle_id uuid, role_slug text, assigned_at timestamptz default now(), ended_at timestamptz);
     create table workflow_actions(id uuid, action_type text, attempts int, status text, updated_at timestamptz);
     create table workflow_action_attempts(workflow_action_id uuid, error_code text, occurred_at timestamptz);
@@ -41,7 +41,7 @@ async function fixture() {
   const ids = Object.fromEntries(["admin", "staff", "circle", "otherCircle", "event", "otherEvent", "unboundEvent"].map(key => [key, crypto.randomUUID()]));
   await pg.query("insert into platform_users(auth_user_id,last_signed_in_at) values($1,now()-interval '1 hour'),($2,now()-interval '2 hours')", [ids.admin, ids.staff]);
   await pg.query("insert into platform_role_grants values($1,'ops_admin',null),($2,'circle_leader',null)", [ids.admin, ids.staff]);
-  await pg.query("insert into experiences values($1,$2),($3,$4),($5,$2)", [ids.event, ids.circle, ids.otherEvent, ids.otherCircle, ids.unboundEvent]);
+  await pg.query("insert into experiences(id,circle_id) values($1,$2),($3,$4),($5,$2)", [ids.event, ids.circle, ids.otherEvent, ids.otherCircle, ids.unboundEvent]);
   await pg.query("insert into circle_staff_assignments(auth_user_id,circle_id,role_slug) values($1,$2,'circle_leader')", [ids.staff, ids.circle]);
   const repository = await load("src/lib/platform/ops-operating-repository.ts", {
     "server-only": {}, "node:crypto": crypto,
@@ -64,7 +64,7 @@ test("delivery health scopes Stripe and Calendar evidence to the selected mode a
         ('failed',true,null,now()),('failed',true,null,now()),('failed',false,null,now()),
         ('processing',false,null,now()-interval '30 minutes');
     `);
-    await f.pg.query("insert into experience_calendar_links values($1,true,'failed',now()-interval '30 minutes',now()-interval '1 hour'),($2,false,'pending_update',now()-interval '1 minute',now()-interval '2 hours')", [f.ids.event, f.ids.otherEvent]);
+    await f.pg.query("insert into experience_calendar_links(experience_id,livemode,status,updated_at,last_synced_at) values($1,true,'failed',now()-interval '30 minutes',now()-interval '1 hour'),($2,false,'pending_update',now()-interval '1 minute',now()-interval '2 hours')", [f.ids.event, f.ids.otherEvent]);
     const live = await health.readOpsDeliveryHealth(f.sql, { stripe: true, calendar: true });
     const sandbox = await health.readOpsDeliveryHealth(f.sql, { stripe: false, calendar: false });
     const unknown = await health.readOpsDeliveryHealth(f.sql, { stripe: null, calendar: null });
@@ -125,13 +125,15 @@ test("overview attention includes unbound Calendar links; scoped staff never rec
   const f = await fixture();
   try {
     await f.pg.exec("insert into support_tickets values('open',now()),('in_progress',now()),('resolved',now()),('waiting_on_member',now())");
-    await f.pg.query("insert into experience_calendar_links values($1,false,'pending_update',now(),null),($2,false,'failed',now(),null),($3,null,'active',now(),now())", [f.ids.event, f.ids.otherEvent, f.ids.unboundEvent]);
+    await f.pg.query("insert into experience_calendar_links(experience_id,livemode,status,updated_at,last_synced_at) values($1,false,'pending_update',now(),null),($2,false,'failed',now(),null),($3,null,'active',now(),now())", [f.ids.event, f.ids.otherEvent, f.ids.unboundEvent]);
     let items = await health.readOpsDeliveryAttention(f.sql, { authUserId: f.ids.admin, isAdmin: true });
     assert.equal(items.find(item => item.href === "/ops/support").count, 2);
-    assert.equal(items.find(item => item.href === "/ops/experiences").count, 3);
+    assert.equal(items.find(item => item.label === "Calendar updates need review").count, 2);
+    assert.equal(items.find(item => item.label === "Calendar updates queued").count, 1);
     items = await health.readOpsDeliveryAttention(f.sql, { authUserId: f.ids.staff, isAdmin: false });
     assert.equal(items.find(item => item.href === "/ops/support"), undefined);
-    assert.equal(items.find(item => item.href === "/ops/experiences").count, 2);
+    assert.equal(items.find(item => item.label === "Calendar updates need review").count, 1);
+    assert.equal(items.find(item => item.label === "Calendar updates queued").count, 1);
     const snapshot = await health.readOpsDeliveryHealth(f.sql, { stripe: false, calendar: false });
     assert.equal(snapshot.calendar_unbound, 1);
     await f.pg.query("update circle_staff_assignments set assigned_at=now()+interval '1 day' where auth_user_id=$1", [f.ids.staff]);
@@ -156,4 +158,31 @@ test("real System and Overview repository entry points deny revoked roles before
       await assert.rejects(() => f.repository.getOpsOverviewData(auth), error => error.code === "forbidden");
     }
   } finally { await f.pg.close(); }
+});
+
+test("ended calls leave the queue summary, cancellations remain queued, and future windows are not overdue",async () => {
+  const f=await fixture();
+  try {
+    await f.pg.query("update experiences set starts_at=now()-interval '2 days',ends_at=now()-interval '1 day' where id=$1",[f.ids.event]);
+    await f.pg.query("update experiences set status='cancelled',starts_at=now()-interval '2 days',ends_at=now()-interval '1 day',cancelled_at=now() where id=$1",[f.ids.otherEvent]);
+    await f.pg.query(`insert into experience_calendar_links(experience_id,livemode,status,updated_at,next_reconcile_at) values
+      ($1,true,'pending_update',now()-interval '3 days',now()-interval '3 days'),
+      ($2,true,'pending_cancel',now(),now()),
+      ($3,true,'pending_update',now()-interval '3 days',now()+interval '2 days')`,[f.ids.event,f.ids.otherEvent,f.ids.unboundEvent]);
+    let items=await health.readOpsDeliveryAttention(f.sql,{authUserId:f.ids.admin,isAdmin:true});
+    assert.deepEqual(items.map(item=>({label:item.label,count:item.count})),[{label:"Calendar updates queued",count:2}]);
+    let snapshot=await health.readOpsDeliveryHealth(f.sql,{stripe:true,calendar:true});
+    assert.equal(snapshot.calendar_pending,2);
+    assert.equal(snapshot.calendar_failed,0);
+    assert.ok(date(snapshot.calendar_oldest)>date(snapshot.checked_at)-60_000,"an expired published event does not make the current queue overdue");
+    await f.pg.query("update experience_calendar_links set status='cancelled' where experience_id=$1",[f.ids.otherEvent]);
+    snapshot=await health.readOpsDeliveryHealth(f.sql,{stripe:true,calendar:true});
+    assert.equal(snapshot.calendar_pending,1);
+    assert.equal(snapshot.calendar_oldest,null,"future scheduled work is not overdue");
+    const service=health.buildOpsHealthServices(snapshot,{supabase:true,stripe:true,stripeMode:true,calendar:true,calendarMode:true,support:true}).find(item=>item.label==="Google Calendar");
+    assert.equal(service.state,"configured");
+    await f.pg.query("update experience_calendar_links set status='failed' where experience_id=$1",[f.ids.unboundEvent]);
+    items=await health.readOpsDeliveryAttention(f.sql,{authUserId:f.ids.admin,isAdmin:true});
+    assert.deepEqual(items.map(item=>({label:item.label,count:item.count})),[{label:"Calendar updates need review",count:1}]);
+  } finally {await f.pg.close();}
 });

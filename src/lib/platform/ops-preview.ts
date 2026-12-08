@@ -18,7 +18,7 @@ import type {
 const PREVIEW_NOW = "2026-08-26T16:00:00.000Z";
 
 function previewMemberNumber(memberId: string): string {
-  if (!/^preview-0[1-4]$/.test(memberId)) throw new Error("Unknown preview member.");
+  if (!/^preview-0[1-5]$/.test(memberId)) throw new Error("Unknown preview member.");
   return memberId.slice(-2);
 }
 
@@ -29,7 +29,7 @@ export function getPreviewOpsMemberRecord(memberId: string): OpsMemberRecord {
   const isComplete = memberId === "preview-04";
   const preferredName = `Member ${memberNumber}`;
   const email = `member${memberNumber}@ruined.local`;
-  const hasCircle = !isNew;
+  const hasCircle = !isNew && memberId !== "preview-05";
   const previewCircle = PREVIEW_OPS_CIRCLES.find((circle) => circle.slug === (isComplete ? "circle-02" : "circle-01"));
   if (!previewCircle) throw new Error("Unknown preview Circle.");
   const { id: circleId, name: circleName } = previewCircle;
@@ -105,6 +105,7 @@ export function getPreviewOpsMemberRecord(memberId: string): OpsMemberRecord {
         ? "Contact the member about payment without erasing their history."
         : isNew
           ? "Finish administrative onboarding, then place the member in a Circle."
+          : !hasCircle ? "Choose a Circle"
           : isComplete
             ? "Review the Artifact now in production."
             : "Complete the remaining Foundations stage.",
@@ -207,12 +208,12 @@ export function getPreviewOpsMemberRecord(memberId: string): OpsMemberRecord {
           source: "onboarding",
           summary: "Administrative onboarding completed.",
         },
-        {
+        ...(hasCircle ? [{
           actor: "Circle Supporter 01",
           occurredAt: "2026-07-20T17:00:00.000Z",
           source: "circle",
           summary: "Placed in Circle 01.",
-        },
+        }] : []),
         ...(isComplete ? [{ actor: "Operator 01", occurredAt: "2026-08-25T19:00:00.000Z", source: "circle", summary: "Moved to Circle 02. Completed Foundations history is preserved." }] : []),
       ],
       notes: isNew ? [] : [
@@ -628,12 +629,12 @@ export const PREVIEW_OPS_OVERVIEW: OpsOverviewData = {
   ],
   canPlaceMembers: true,
   counts: {
-    activeMembers: 2,
+    activeMembers: 3,
     attentionRequired: 1,
-    circles: { active: 2, forming: 0 },
-    eligibleWithoutCircle: 0,
-    foundations: { completed: 1, inProgress: 2, notStarted: 1 },
-    totalMembers: 4,
+    circles: { active: 1, forming: 2 },
+    eligibleWithoutCircle: 1,
+    foundations: { completed: 1, inProgress: 3, notStarted: 1 },
+    totalMembers: 5,
     work: { artifacts: 1, failures: 1, tasks: 4 },
   },
   priorityWork: PREVIEW_OPS_WORK_QUEUE.items,

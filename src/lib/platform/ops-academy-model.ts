@@ -46,6 +46,24 @@ export type OpsAcademySnapshot = {
   resources: OpsAcademyResourceSummary[];
 };
 
+/** Keep the teaching sequence stable when a lesson is edited or republished. */
+export function sortOpsAcademyResources(
+  resources: readonly OpsAcademyResourceSummary[],
+  collections: readonly Pick<OpsAcademyCollection, "collectionId" | "name" | "position">[],
+): OpsAcademyResourceSummary[] {
+  const collectionOrder = new Map(collections.map((collection) => [collection.collectionId, collection]));
+  const compareText = (left: string, right: string) => left.localeCompare(right, "en", { numeric: true, sensitivity: "base" });
+  return [...resources].sort((left, right) => {
+    const leftCollection = left.collectionId ? collectionOrder.get(left.collectionId) : undefined;
+    const rightCollection = right.collectionId ? collectionOrder.get(right.collectionId) : undefined;
+    return (leftCollection?.position ?? Number.MAX_SAFE_INTEGER) - (rightCollection?.position ?? Number.MAX_SAFE_INTEGER)
+      || compareText(leftCollection?.name ?? left.collectionName ?? "", rightCollection?.name ?? right.collectionName ?? "")
+      || left.position - right.position
+      || compareText(left.title, right.title)
+      || compareText(left.resourceId, right.resourceId);
+  });
+}
+
 export type OpsAcademyResourceDraft = OpsAcademyResourceSummary & {
   bodyText: string | null;
   captionsUrl: string | null;

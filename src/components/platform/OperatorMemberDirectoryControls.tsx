@@ -20,7 +20,9 @@ export default function OperatorMemberDirectoryControls({ directory }: { directo
         <select className={OPERATOR_FIELD_CLASS} defaultValue={directory.filter} name="filter" onChange={event => event.currentTarget.form?.requestSubmit()}>
           <option className="bg-[var(--operator-surface)]" value="all">All members</option>
           <option className="bg-[var(--operator-surface)]" value="attention">Needs attention</option>
-          <option className="bg-[var(--operator-surface)]" value="foundations">Moving through Foundations</option>
+          <option className="bg-[var(--operator-surface)]" value="foundations_not_started">Foundations · Not started</option>
+          <option className="bg-[var(--operator-surface)]" value="foundations">Foundations · In progress</option>
+          <option className="bg-[var(--operator-surface)]" value="foundations_completed">Foundations · Completed</option>
           <option className="bg-[var(--operator-surface)]" value="unassigned">Without a Circle</option>
         </select>
       </label>

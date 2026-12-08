@@ -76,6 +76,7 @@ function RosterRow({
   canManageAttendance,
   canManageRoster,
   canOverrideFoundations,
+  canConfirmGraduation,
   experienceId,
   item,
   onChanged,
@@ -84,6 +85,7 @@ function RosterRow({
   canManageAttendance: boolean;
   canManageRoster: boolean;
   canOverrideFoundations: boolean;
+  canConfirmGraduation: boolean;
   experienceId: string;
   item: OpsExperienceRosterItem;
   onChanged: (calendarChanged?: boolean) => Promise<void>;
@@ -93,6 +95,18 @@ function RosterRow({
   const [error, setError] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [cutoffOverride,setCutoffOverride]=useState(false);
+  const [graduationReason,setGraduationReason]=useState("");
+  const [graduationConfirmed,setGraduationConfirmed]=useState(false);
+  async function confirmGraduation() {
+    if(preview || pending) return;
+    setPending(true); setError(null);
+    try {
+      await jsonRequest(`/api/ops/experiences/${experienceId}/graduation`,{registrationId:item.registrationId,reason:graduationReason});
+      setGraduationConfirmed(true);
+      await onChanged(false);
+    } catch(error) {setError(error instanceof Error ? error.message : "Graduation could not be recorded.");}
+    finally {setPending(false);}
+  }
   const [attendanceChoice, setAttendanceChoice] = useState(
     ["attended", "checked_in", "no_show"].includes(item.attendanceState ?? "")
       ? item.attendanceState ?? "checked_in"
@@ -220,6 +234,18 @@ function RosterRow({
           </div>
         </details>
       ) : null}
+      {canConfirmGraduation && item.memberId && item.status==="registered" ? <details className="mt-3">
+        <summary className="cursor-pointer py-2 text-sm font-semibold">{item.graduation || graduationConfirmed ? "Foundations graduation confirmed" : "Confirm Foundations graduation"}</summary>
+        {item.graduation ? <dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm">
+          <dt>Congratulations email</dt><dd>{item.graduation.congratulations?.replaceAll("_"," ") ?? "No email scheduled"}</dd>
+          <dt>Circle email</dt><dd>{item.graduation.placement?.replaceAll("_"," ") ?? "Awaiting placement"}</dd>
+          <dt>Graduation gift</dt><dd>{item.graduation.gift?.replaceAll("_"," ") ?? "Awaiting placement"}</dd>
+        </dl> : graduationConfirmed ? <p role="status">Graduation confirmed.</p> : <div className="grid gap-2">
+          <label>What completed work or makeup did you verify?
+            <input className={OPERATOR_FIELD_CLASS} value={graduationReason} maxLength={2000} onChange={e=>setGraduationReason(e.target.value)} />
+          </label><button type="button" className={OPERATOR_BUTTON_CLASS} onClick={confirmGraduation} disabled={preview || pending || graduationReason.trim().length<10}>Confirm graduation</button>
+        </div>}
+      </details> : null}
       {error ? <p aria-live="assertive" className="mt-3 text-sm text-[var(--operator-danger)]" role="alert">{error}</p> : null}
     </li>
   );
@@ -485,6 +511,7 @@ export default function OperatorExperienceRecord({
               <RosterRow
                 canManageAttendance={experience.canManageAttendance}
                 canManageRoster={experience.canManageRoster}
+                canConfirmGraduation={experience.canManageGlobal && !!experience.endsAt && eventEnded && experience.emailCadence?.track==="members" && experience.emailCadence.kind==="foundations_04" && ["published","completed"].includes(experience.state)}
                 canOverrideFoundations={experience.canManageGlobal && experience.emailCadence?.track === "members" && experience.emailCadence.kind.startsWith("foundations_")}
                 experienceId={experience.experienceId}
                 item={item}

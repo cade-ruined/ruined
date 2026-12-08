@@ -108,7 +108,7 @@ async function apiFixture({ launched = false, trusted = true, authenticated = tr
   const operation = name => async (...args) => { calls.push({ name, args }); if (failure) throw failure; return { fixture: name }; };
   class AccessError extends Error {}
   const repository = {
-    CircleRequiredForFoundationCompletionError: class extends Error {}, FoundationSequenceError: class extends Error {},
+    FoundationSequenceError: class extends Error {},
     FoundationAccessError: AccessError, FoundationUnavailableError: class extends Error {},
     startMemberFoundations: operation("start"), recordMemberFoundationProgress: operation("progress"), completeMemberFoundations: operation("complete"),
   };
@@ -165,7 +165,7 @@ test("Administrator access dispatches all prelaunch actions while preserving mem
     "config", "viewer", "role", "complete", "workflow", "config", "viewer", "role", "requirement"]);
   fixture.setFailure(new fixture.AccessError("Membership is required."));
   assert.equal((await fixture.api.POST(request(actions[0]))).status, 403);
-  fixture.setFailure(new fixture.repository.CircleRequiredForFoundationCompletionError());
+  fixture.setFailure(new fixture.repository.FoundationSequenceError("Complete the earlier work first."));
   assert.equal((await fixture.api.POST(request(actions[2]))).status, 409);
   fixture.setFailure(new fixture.repository.FoundationSequenceError());
   assert.equal((await fixture.api.POST(request(actions[1]))).status, 409);

@@ -60,15 +60,16 @@ test("every ops mutation verifies origin, identity, and ops_admin again inside i
     "getOpsBlockSummaries",
     "assignCircleToBlock",
     "endCircleBlockAssignment",
-    "assignMemberToCircle",
+    "assignCircleMembers",
+    "addCircleAffiliation",
     "endMemberCircleAssignment",
   ]) {
     const start = repository.indexOf(`export async function ${functionName}`);
     const end = repository.indexOf("export async function", start + 1);
     const body = repository.slice(start, end < 0 ? undefined : end);
     assert.ok(start >= 0, `${functionName} must exist`);
-    assert.match(body, /sql\.begin\(async \(tx\) => \{/);
-    assert.match(body, /await requireOpsAdmin\(tx, actorAuthUserId\)/);
+    assert.match(body, /(?:sql|getBillingDatabase\(\))\.begin\(async \(?tx\)?\s*=>\s*\{/);
+    assert.match(body, /await requireOpsAdmin\(tx,\s*(?:input\.)?actorAuthUserId\)/);
   }
 });
 
@@ -172,8 +173,8 @@ test("active Circle assignments can be ended without deleting historical proof",
     repository,
     /from circles[\s\S]*id = \$\{assignment\.circle_id\}::uuid[\s\S]*for update/,
   );
-  assert.match(repository, /circle\.status === "active" && activeMembers === 1/);
-  assert.match(repository, /status = 'archived'/);
+  assert.match(repository, /decideLastSeat\(tx,\s*\{[\s\S]*remaining: activeMembers - 1, choice: lastSeatChoice/);
+  assert.match(repository, /choice === "archive" \? "archived"/);
   assert.doesNotMatch(repository, /delete from circle_member_assignments/);
   assert.match(actions, /"\/api\/ops\/circle-assignments", \{ memberId \}, "PATCH"/);
   assert.match(actions, /Completed Foundations keeps its historical Circle proof/);

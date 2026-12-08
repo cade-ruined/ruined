@@ -35,6 +35,7 @@ export type OpsExperienceDirectory = {
 };
 
 export type OpsExperienceRosterItem = {
+  graduation?: { congratulations: string | null; placement: string | null; gift: string | null };
   attendanceState: string | null;
   avatarStoragePath: string | null;
   cancelledAt: string | null;

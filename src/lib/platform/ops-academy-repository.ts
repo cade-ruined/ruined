@@ -15,6 +15,7 @@ import type {
   OpsAcademySnapshot,
   OpsAcademyStatus,
 } from "@/lib/platform/ops-academy-model";
+import { sortOpsAcademyResources } from "@/lib/platform/ops-academy-model";
 import { OpsOperatingRepositoryError } from "@/lib/platform/ops-operating-repository";
 
 const UUID_PATTERN =
@@ -531,7 +532,7 @@ async function resourceRows(tx: postgres.TransactionSql, resourceId?: string) {
       on current_version.id = resource.current_version_id
     left join learning_collections collection on collection.id = resource.collection_id
     where (${resourceId ?? null}::uuid is null or resource.id = ${resourceId ?? null}::uuid)
-    order by resource.updated_at desc, resource.id
+    order by collection.position nulls last, collection.name, resource.position, resource.title, resource.id
   `;
 }
 
@@ -598,7 +599,9 @@ export async function getOpsAcademySnapshot(actorAuthUserId: string): Promise<Op
       resourceRows(tx),
       referenceMaps(tx),
     ]);
-    const resources = rows.map((row) => resourceSummary(row, maps));
+    const resources = sortOpsAcademyResources(rows.map((row) => resourceSummary(row, maps)), collections.map((row) => ({
+      collectionId: row.id, name: row.name, position: Number(row.position),
+    })));
     const counts: OpsAcademySnapshot["counts"] = {
       draft: 0,
       published: 0,

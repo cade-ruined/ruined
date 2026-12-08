@@ -23,7 +23,7 @@ export type OpsActionCircle = {
   id: string;
   name: string;
   slug: string;
-  status: "active" | "archived" | "completed" | "forming";
+  status: "active" | "archived" | "completed" | "forming" | "vacant";
 };
 
 export type OpsActionBlock = {

@@ -30,16 +30,16 @@ function FoundationMemberRow({
             {member.name}
           </Link>
         </h3>
-        <p className={`text-sm ${member.circleName ? "text-[color:var(--operator-muted)]" : "text-[var(--operator-danger)]"}`}>
+        <p className="text-sm text-[color:var(--operator-muted)]">
           {member.circleName ?? (canPlaceMembers ? (
             <Link className="underline underline-offset-4" href={`/ops/circles?memberId=${encodeURIComponent(member.memberId)}#assign-member`}>
-              Choose a Circle before completion →
+              Circle not assigned · View placement →
             </Link>
-          ) : "An Administrator can place this member.")}
+          ) : "Circle not assigned · An Administrator can place this member.")}
         </p>
       </div>
       <StateLabel state={member.foundationsState} />
-      <p className="text-sm tabular-nums text-[color:var(--operator-muted)]">{member.foundationsProgress}%</p>
+      <p className="text-sm tabular-nums text-[color:var(--operator-muted)]" aria-label={`${member.name}: ${member.foundationsProgress}% program progress`}>{member.foundationsProgress}%</p>
       <div className="col-span-2 lg:col-span-1"><OperatorProgress label={`${member.name} Foundations`} value={member.foundationsProgress} /></div>
     </article>
   );
@@ -97,22 +97,18 @@ export default function OpsSection({
   });
   const foundationGroups = [
     {
-      action: true,
-      label: "Circle needed",
-      members: dashboard.members.filter((member) => !member.circleName && member.foundationsState !== "completed"),
+      label: "In progress",
+      members: dashboard.members.filter((member) => member.foundationsState === "in_progress"),
     },
     {
-      action: false,
-      label: "Moving",
-      members: dashboard.members.filter((member) => Boolean(member.circleName) && member.foundationsState === "in_progress"),
-    },
-    {
-      action: false,
       label: "Not started",
-      members: dashboard.members.filter((member) => Boolean(member.circleName) && member.foundationsState === "not_started"),
+      members: dashboard.members.filter((member) => member.foundationsState === "not_started"),
+    },
+    {
+      label: "Completed",
+      members: dashboard.members.filter((member) => member.foundationsState === "completed"),
     },
   ];
-  const completedFoundations = dashboard.members.filter((member) => member.foundationsState === "completed");
 
   return (
     <OperatorPageFrame title={title}>
@@ -122,7 +118,13 @@ export default function OpsSection({
 
       {section === "foundations" ? (
         <section aria-label="Foundations snapshot">
-          <header className="operator-record-header mb-4"><h2 className="operator-page-heading">Foundations</h2></header>
+          <header className="operator-record-header mb-4 flex flex-wrap items-start justify-between gap-4">
+            <div><h2 className="operator-page-heading">Foundations</h2>
+              <p className="mt-2 text-sm text-[color:var(--operator-muted)]">{dashboard.members.length} members · {foundationGroups.map((group) => `${group.members.length} ${group.label.toLowerCase()}`).join(" · ")}</p>
+            </div>
+            {canPlaceMembers ? <Link className="operator-button" href="/ops/practice">Release decks &amp; recap emails →</Link> : null}
+          </header>
+          <p className="mb-5 max-w-3xl text-sm leading-relaxed text-[color:var(--operator-muted)]">Completed reflects the member’s recorded Foundations completion. In-progress percentages reflect tracked online work. Review a member to see their graduation, badges, and Circle placement.</p>
           <div className="grid gap-5">
             {foundationGroups.map((group) => group.members.length ? (
               <section aria-labelledby={`foundations-${group.label.replaceAll(" ", "-").toLowerCase()}`} key={group.label}>
@@ -130,36 +132,20 @@ export default function OpsSection({
                   <h2 className="operator-section-heading flex items-baseline gap-2" id={`foundations-${group.label.replaceAll(" ", "-").toLowerCase()}`}>
                     {group.label} <span className="text-sm text-[color:var(--operator-muted)]">{group.members.length}</span>
                   </h2>
-                  {group.action && canPlaceMembers ? (
-                    <Link className="inline-flex min-h-11 items-center text-sm underline decoration-[color:var(--operator-ink)]/25 underline-offset-4 hover:text-[var(--operator-danger)]" href="/ops/circles#assign-member">
-                      Place members →
-                    </Link>
-                  ) : null}
                 </div>
                 <div className="grid gap-2">
                   {[...group.members]
-                    .sort((left, right) => left.foundationsProgress - right.foundationsProgress)
+                    .sort((left, right) => right.foundationsProgress - left.foundationsProgress || left.name.localeCompare(right.name))
                     .map((member) => <FoundationMemberRow canPlaceMembers={canPlaceMembers} key={member.memberId} member={member} />)}
                 </div>
               </section>
             ) : null)}
-            {foundationGroups.every((group) => group.members.length === 0) && completedFoundations.length === 0 ? (
+            {dashboard.members.length === 0 ? (
               <OperatorEmptyState
                 detail="Members will appear here as soon as their membership begins."
                 eyebrow="All clear"
                 title="No Foundations work is waiting."
               />
-            ) : null}
-            {completedFoundations.length ? (
-              <details className="operator-glass group rounded-none">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 marker:content-none">
-                  <span className="flex items-baseline gap-2 text-base font-semibold">Complete <span className="text-sm text-[color:var(--operator-muted)]">{completedFoundations.length}</span></span>
-                  <span aria-hidden="true" className="text-xl transition-transform group-open:rotate-45">+</span>
-                </summary>
-                <div className="grid gap-2 px-3 pb-3">
-                  {completedFoundations.map((member) => <FoundationMemberRow canPlaceMembers={canPlaceMembers} key={member.memberId} member={member} />)}
-                </div>
-              </details>
             ) : null}
           </div>
         </section>

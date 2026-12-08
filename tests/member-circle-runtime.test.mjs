@@ -42,6 +42,7 @@ async function fixture({ revealed = true } = {}) {
   // The profile audit table below is taken verbatim from the shipped migration.
   await pg.exec(`
     create role anon; create role authenticated; create schema private;
+    create table private.member_email_cadence_event_bindings(experience_id uuid,kind text);
     create table people(id uuid primary key, status text default 'active');
     create table platform_users(auth_user_id uuid primary key, person_id uuid, status text, member_id uuid, email_normalized text);
     create table platform_role_grants(auth_user_id uuid, role_slug text, revoked_at timestamptz, id bigint generated always as identity primary key);
@@ -819,5 +820,24 @@ test("private profile phone changes withdraw SMS consent, retain login identity,
     await repository.saveMemberProfile(ids.auth, privateProfileInput(saved));
     assert.equal((await pg.query("select count(*)::int as count from member_consents")).rows[0].count, 2, "returning to the old number never restores consent");
     assert.deepEqual((await pg.query("select * from platform_users where auth_user_id=$1", [ids.auth])).rows, accountBefore);
+  } finally { await pg.close(); }
+});
+
+test("secondary Circles have explicit room access and independent reveal", async () => {
+  const { pg, repository } = await fixture();
+  try {
+    await pg.query("insert into platform_role_grants values($1,'ops_admin',null)", [ids.auth]);
+    await pg.query("insert into circle_member_assignments(member_id,circle_id,assignment_kind) values($1,$2,'affiliation')",[ids.member,ids.otherCircle]);
+    const primary = await repository.getMemberCircle(ids.auth);
+    assert.deepEqual(primary.availableCircles.map(room => room.id), [ids.circle,ids.otherCircle]);
+    assert.equal(primary.circle.id, ids.circle);
+    const additional = await repository.getMemberCircle(ids.auth, ids.otherCircle);
+    assert.equal(additional.circle.id, ids.otherCircle);
+    assert.equal((await repository.getMemberCircle(ids.auth, uuid(999))).circle, null);
+    await pg.query("update member_lifecycle set foundations_state='not_started' where member_id=$1", [ids.member]);
+    assert.equal((await repository.getMemberCircle(ids.auth, ids.circle)).circle, null);
+    assert.equal((await repository.getMemberCircle(ids.auth, ids.otherCircle)).circle.id,ids.otherCircle);
+    await pg.query("update platform_role_grants set revoked_at=now() where auth_user_id=$1 and role_slug='ops_admin'",[ids.auth]);
+    assert.equal((await repository.getMemberCircle(ids.auth, ids.otherCircle)).circle,null);
   } finally { await pg.close(); }
 });

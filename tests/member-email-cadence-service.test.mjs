@@ -37,7 +37,8 @@ async function fixture(t) {
     create table operator_audit_events(id bigint generated always as identity,actor_auth_user_id uuid,action text,subject_type text,subject_id text,metadata jsonb check(jsonb_typeof(metadata)='object'));
     create table experiences(id uuid primary key,title text,starts_at timestamptz,ends_at timestamptz,timezone text,
       status text,cancelled_at timestamptz,kind text,visibility text,registration_mode text,
-      version integer not null default 1,circle_id uuid,block_id uuid,progression_level_slug text);
+      version integer not null default 1,circle_id uuid,block_id uuid,progression_level_slug text,metadata jsonb not null default '{}');
+    create table circles(id uuid primary key,name text);
     create table ruined_members(id uuid primary key);`);
   await pg.exec(await readFile(new URL("../db/migrations/20261012230000_member_email_cadence.sql", import.meta.url), "utf8"));
   await pg.exec(await readFile(new URL("../db/migrations/20261012233000_member_email_sequences.sql", import.meta.url), "utf8"));
@@ -261,6 +262,25 @@ test("admin cadence reviews and activations persist safely through real PostgreS
     await assert.rejects(f.service.activateCadence(f.admin, second.reviewToken), error => error.status === 403);
     await assert.rejects(f.service.pauseCadenceSequence(f.guide, crypto.randomUUID(), 1), error => error.status === 403);
     assert.equal((await f.rows("sequences")).length, 0);
+  });
+  await t.test("overview includes call type and Circle context without falsely invalidating approved reminders", async () => {
+    await f.reset(); f.enable();
+    // These fields are captured by the worker's current readCadenceEvent projection.
+    Object.assign(f.state.event, { callType: null, circleName: null });
+    const review = await f.service.previewCadence(f.admin, f.draft);
+    await f.service.activateCadence(f.admin, review.reviewToken);
+    const before = await f.rows("plans");
+    const [plan] = (await f.service.getCadenceOverview(f.admin)).plans;
+    assert.equal(plan.status, "upcoming");
+    assert.equal(plan.attention, "");
+    assert.ok(plan.nextReminder);
+    assert.deepEqual(await f.rows("plans"), before, "reading status does not reapprove or rewrite a plan");
+
+    await f.pg.query("update experiences set metadata=$2 where id=$1", [f.event.id, JSON.stringify({ badge_credit: { track: "membership", stage: "see" } })]);
+    const [changed] = (await f.service.getCadenceOverview(f.admin)).plans;
+    assert.equal(changed.status, "changed", "an actual call-type change still requires review");
+    assert.equal(changed.nextReminder, null);
+    await f.pg.query("update experiences set metadata='{}' where id=$1", [f.event.id]);
   });
   await t.test("overview exposes durable delivery outcomes and a changed call without mutating approval", async () => {
     await f.reset(); f.enable(); const reviewed = await f.service.previewCadence(f.admin, f.draft);

@@ -35,6 +35,7 @@ const LABELS: Record<string, string> = {
   returned: "Returned",
   scheduled: "Scheduled",
   suspended: "Suspended",
+  vacant: "Vacant",
   waitlisted: "Waitlisted",
   withdrawn: "Withdrawn",
 };

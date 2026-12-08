@@ -501,6 +501,7 @@ export async function getOpsMemberOperatingRecord(
           on membership_block.id = block_assignment.block_id
         where circle_assignment.member_id = member.id
           and circle_assignment.ended_at is null
+          and coalesce(to_jsonb(circle_assignment)->>'assignment_kind','primary')='primary'
         order by circle_assignment.assigned_at desc
         limit 1
       ) current_circle on true
@@ -1129,7 +1130,7 @@ export async function getOpsMemberOperatingRecord(
           activeCircleRequired: true,
           completedAt: asIso(enrollment?.completed_at),
           futureLetterCompletedAt: asIso(futureLetter?.completed_at),
-          progressPercent: Number(enrollment?.progress_percent ?? 0),
+          progressPercent: base.foundations_state === "completed" ? 100 : Number(enrollment?.progress_percent ?? 0),
           stages: stageRows.map((row) => ({
             completed: Number(row.completed),
             key: row.key,
@@ -1137,7 +1138,7 @@ export async function getOpsMemberOperatingRecord(
             total: Number(row.total),
           })),
           startedAt: asIso(enrollment?.started_at),
-          state: enrollment?.status ?? "not_started",
+          state: base.foundations_state === "completed" ? "completed" : enrollment?.status ?? "not_started",
           timelineCompletedAt: asIso(timeline?.completed_at),
         },
       },
@@ -1568,6 +1569,7 @@ export async function getOpsOverviewData(actorAuthUserId: string): Promise<OpsOv
           join circles circle on circle.id = assignment.circle_id
           where assignment.member_id = member.id
             and assignment.ended_at is null
+            and coalesce(to_jsonb(assignment)->>'assignment_kind','primary')='primary'
           order by assignment.assigned_at desc
           limit 1
         ) current_circle on true
@@ -3155,6 +3157,7 @@ export async function createOpsTask(input: {
          and block_assignment.ended_at is null
         where circle_assignment.member_id = member.id
           and circle_assignment.ended_at is null
+          and coalesce(to_jsonb(circle_assignment)->>'assignment_kind','primary')='primary'
         order by circle_assignment.assigned_at desc
         limit 1
       ) current_circle on true

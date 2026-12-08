@@ -118,12 +118,14 @@ test("member record exposes card setup only to administrators and carries target
   const blank = () => null;
   const Payment = () => null;
   const Checkout = () => null;
+  const Calendar = () => null;
   const deps = {
     "next/link": { __esModule: true, default: "a" },
     "@/lib/membership/operator-registration-progress": load("src/lib/membership/operator-registration-progress.ts"),
     "@/lib/platform/operator-return-location": load("src/lib/platform/operator-return-location.ts"),
     "@/lib/platform/operator-member-guidance": load("src/lib/platform/operator-member-guidance.ts"),
     "@/components/platform/OperatorMemberActions": { OperatorNoteAction: blank, OperatorTaskCreateAction: blank, OperatorOverrideAction: blank },
+    "@/components/platform/OperatorMemberCalendarInvitations": { __esModule: true, default: Calendar },
     "@/components/platform/OperatorMemberPaymentMethod": { __esModule: true, default: Payment },
     "@/components/platform/OperatorMemberCheckout": { __esModule: true, default: Checkout },
     "@/components/platform/OperatorSavedMemberPayment": { __esModule: true, default: () => null },
@@ -135,6 +137,9 @@ test("member record exposes card setup only to administrators and carries target
     const panels = nodes(Record({ record: { ...record, access: { ...record.access, roles: [role] } }, preview: true })).filter(node => node.type === Payment);
     assert.equal(panels.length, role === "ops_admin" ? 1 : 0);
     if (panels[0]) assert.deepEqual(panels[0].props, { memberId: record.header.memberId, memberName: record.header.preferredName, preview: true });
+    const calendars = nodes(Record({ record: { ...record, access: { ...record.access, roles: [role] } }, preview: true })).filter(node => node.type === Calendar);
+    assert.equal(calendars.length, role === "ops_admin" ? 1 : 0, "Calendar history is administrator-only");
+    if (calendars[0]) assert.deepEqual(calendars[0].props, { memberId: record.header.memberId, preview: true });
     const checkouts = nodes(Record({ record: { ...record, access: { ...record.access, roles: [role] } }, preview: true })).filter(node => node.type === Checkout);
     assert.equal(checkouts.length, role === "ops_admin" ? 1 : 0);
     if (checkouts[0]) assert.deepEqual(checkouts[0].props, { memberId: record.header.memberId, memberName: record.header.preferredName, preview: true });

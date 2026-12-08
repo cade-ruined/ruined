@@ -195,7 +195,7 @@ test("member records show archive controls only to administrators, preserving pr
     "@/components/platform/OperatorMemberActions": { OperatorNoteAction: () => null, OperatorTaskCreateAction: () => null, OperatorOverrideAction: () => null },
     "@/components/platform/OperatorMemberArchiveAction": { __esModule: true, default: Archive },
   };
-  for (const name of ["OperatorMemberDeleteAction", "OperatorSavedMemberPayment", "OperatorMemberCheckout", "OperatorMemberPaymentMethod", "OperatorMemberCheckpoints", "CirclePlacementRecommendations", "OperatorPageFrame", "OperatorMemberSetup", "OperatorProfileSupport", "OperatorProgress", "OperatorMemberAvatar", "OperatorMemberReferrals", "OperatorMemberWorkspace", "StateLabel"]) dependencies[`@/components/platform/${name}`] = blank;
+  for (const name of ["OperatorMemberCalendarInvitations", "OperatorMemberDeleteAction", "OperatorSavedMemberPayment", "OperatorMemberCheckout", "OperatorMemberPaymentMethod", "OperatorMemberCheckpoints", "CirclePlacementRecommendations", "OperatorPageFrame", "OperatorMemberSetup", "OperatorProfileSupport", "OperatorProgress", "OperatorMemberAvatar", "OperatorMemberReferrals", "OperatorMemberWorkspace", "StateLabel"]) dependencies[`@/components/platform/${name}`] = blank;
   const Record = load("src/components/platform/OperatorMemberRecord.tsx", dependencies).default;
   const record = load("src/lib/platform/ops-preview.ts").getPreviewOpsMemberRecord("preview-01");
   for (const role of ["ops_admin", "guide", "circle_leader"]) {

@@ -148,10 +148,6 @@ export default function MemberFoundationsExperience({
       setError("Complete the Future Letter before finishing Foundations.");
       return false;
     }
-    if (state.activeCircleStatus !== "active") {
-      router.push("/my/circle");
-      return false;
-    }
     if (!writable) {
       setError("Completion is disabled in preview mode.");
       return false;
@@ -162,18 +158,8 @@ export default function MemberFoundationsExperience({
     try {
       const nextState = await writeFoundationAction({ action: "complete" });
       setState(nextState);
-      return nextState.status === "completed";
+      return nextState.completedUnits === nextState.totalUnits;
     } catch (requestError) {
-      const code = (requestError as Error & { code?: string }).code;
-      if (code === "circle_required") {
-        setState((current) => ({
-          ...current,
-          activeCircleName: null,
-          activeCircleStatus: null,
-          completionAvailable: false,
-          readyForCircle: true,
-        }));
-      }
       setError(
         requestError instanceof Error
           ? requestError.message
@@ -190,7 +176,6 @@ export default function MemberFoundationsExperience({
     recordingLetter,
     router,
     saving,
-    state.activeCircleStatus,
     state.status,
     timelineCompleted,
     writable,
@@ -211,7 +196,6 @@ export default function MemberFoundationsExperience({
         completed: state.status === "completed",
         error,
         futureLetterCompleted,
-        hasActiveCircle: state.activeCircleStatus === "active",
         maxMomentIndex,
         onComplete: complete,
         onMomentChange: (index) => {
@@ -222,7 +206,6 @@ export default function MemberFoundationsExperience({
           setActiveIndex(index);
         },
         onFutureLetterComplete: completeFutureLetter,
-        onViewCircle: () => router.push("/my/circle"),
         pending: saving || completing || finalProgressPending || recordingLetter,
         progressLabel: writable
           ? recordingLetter

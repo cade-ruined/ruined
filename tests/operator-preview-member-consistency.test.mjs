@@ -23,12 +23,12 @@ const preview = load("src/lib/platform/ops-preview.ts");
 const { PREVIEW_OPERATOR_DASHBOARD: dashboard } = load("src/lib/platform/model.ts");
 
 test("the invited unassigned sample does not inflate the ready-for-Circle overview count", () => {
-  const eligible = dashboard.members.filter((member) => !member.circleName && member.accountState === "active" && member.billingState === "active" && member.programState === "active");
-  assert.equal(eligible.length, 0);
+  const eligible = dashboard.members.filter((member) => !member.circleName && member.accountState === "active" && member.billingState === "active" && ["onboarding", "active"].includes(member.programState));
+  assert.deepEqual(eligible.map(member => member.memberId), ["preview-05"]);
   assert.equal(preview.PREVIEW_OPS_OVERVIEW.counts.eligibleWithoutCircle, eligible.length);
 });
 
-test("all four operator samples retain the directory identity, states and current Circle throughout their record", () => {
+test("all operator samples retain the directory identity, states and current Circle throughout their record", () => {
   for (const member of dashboard.members) {
     const record = preview.getPreviewOpsMemberRecord(member.memberId);
     const profile = preview.getPreviewOpsMemberProfileSupport(member.memberId);
@@ -125,7 +125,7 @@ test("completed joining evidence, payment attention and historical Circle transf
 });
 
 test("unknown preview IDs never silently manufacture another member's record or profile", () => {
-  for (const id of ["preview-05", "preview-99", "member-03", "PREVIEW-03", "preview-03-extra"]) {
+  for (const id of ["preview-06", "preview-99", "member-03", "PREVIEW-03", "preview-03-extra"]) {
     assert.throws(() => preview.getPreviewOpsMemberRecord(id), /Unknown preview member/);
     assert.throws(() => preview.getPreviewOpsMemberProfileSupport(id), /Unknown preview member/);
   }
