@@ -13,8 +13,9 @@ import { getMemberCircle } from "@/lib/membership/repository";
 export const metadata: Metadata = { title: "Circle | Ruined Membership" };
 export const dynamic = "force-dynamic";
 
-export default async function MyCirclePage() {
-  const context = await getMembershipPageContext(PREVIEW_MEMBER_CIRCLE, getMemberCircle, "Circle");
+export default async function MyCirclePage({ searchParams }: { searchParams: Promise<{ circleId?: string }> }) {
+  const { circleId } = await searchParams;
+  const context = await getMembershipPageContext(PREVIEW_MEMBER_CIRCLE, id => getMemberCircle(id, circleId), "Circle");
   if (context.state === "signed_out") redirect("/my/access");
   if (context.state === "denied") return <PlatformUnavailable reason="member_access" />;
   if (!context.data) return <PlatformUnavailable accessHref="/my/access" />;

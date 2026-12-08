@@ -1008,6 +1008,19 @@ export async function getOpsExperienceRecord(
       }
     }
 
+    const graduations = new Map<string, NonNullable<OpsExperienceRecord["roster"][number]["graduation"]>>();
+    if (access.isAdmin && emailCadence?.kind==="foundations_04" && emailCadence.track==="members") {
+      const rows=await tx<Array<{registration_id:string;congratulations:string|null;placement:string|null;gift:string|null}>>`
+        select g.registration_id,congrats.status as congratulations,placement.status as placement,gift.status as gift
+        from private.foundations_graduations g
+        left join private.graduation_messages congrats on congrats.member_id=g.member_id and congrats.kind='graduation'
+        left join lateral (select m.status from private.graduation_messages m join circle_member_assignments a on a.id=m.assignment_id
+          where m.member_id=g.member_id and a.ended_at is null and a.assignment_kind='primary' order by a.assigned_at desc limit 1) placement on true
+        left join operator_tasks gift on gift.idempotency_key='graduation:gift:'||g.member_id::text
+        where g.experience_id=${experienceId}::uuid`;
+      for (const row of rows) graduations.set(row.registration_id,{congratulations:row.congratulations,placement:row.placement,gift:row.gift});
+    }
+
     return {
       ...(emailCadence === undefined ? {} : { emailCadence }),
       badgeCredit: readExperienceBadgeCredit(event.metadata),
@@ -1046,6 +1059,7 @@ export async function getOpsExperienceRecord(
       registrationMode: event.registration_mode,
       registrationOpensAt: asIso(event.registration_opens_at),
       roster: rosterRows.map((row) => ({
+        ...(graduations.has(row.registration_id) ? {graduation:graduations.get(row.registration_id)} : {}),
         attendanceState: row.attendance_state,
         avatarStoragePath: row.avatar_storage_path,
         cancelledAt: asIso(row.cancelled_at),

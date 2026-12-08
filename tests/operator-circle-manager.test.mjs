@@ -498,6 +498,11 @@ test("adding posts the exact member and Circle once, then uses the real assignme
   resolve(ok({ assignment: { id: "103", assignedAt: "2026-09-08T00:00:00Z", circleId: firstCircle.id, memberId: candidate.memberId, created: true } }));
   await first;
   assert.deepEqual(fixture.calls, [{ url: "/api/ops/circle-assignments", method: "POST", body: { memberId: candidate.memberId, circleId: firstCircle.id } }]);
+  assert.match(text(fixture.draw()), /Refreshing the saved Circle roster/);
+  assert.equal(fixture.button(`Manage Circle — ${secondCircle.name}`).props.disabled, true);
+  fixture.update({ initialCircles: [{ ...firstCircle, activeMembers: 2 }, secondCircle], initialAssignments: [firstAssignment, secondAssignment, {
+    ...candidate, circleId: firstCircle.id, assignmentId: "103", assignedAt: "2026-09-08T00:00:00Z", assignmentKind: "primary",
+  }] });
   const addedRow = nodes(fixture.draw()).find((node) => node.type === "li" && nodes(node).some((child) => child.props?.href === `/ops/members/${candidate.memberId}`));
   assert.equal(addedRow.key, "103");
   fixture.click(`Remove ${candidate.name} from ${firstCircle.name}`);
@@ -546,9 +551,12 @@ test("removal is a separate confirmation bound to the displayed Circle and prese
   const fixture = harness({ initialCircleId: secondCircle.id }, async () => ok({ assignment: { circleId: secondCircle.id, circleStatus: "archived", blockId: "block-1", blockStatus: "archived" } }));
   fixture.click(`Remove ${secondAssignment.name} from ${secondCircle.name}`);
   assert.deepEqual(fixture.calls, []);
-  assert.match(text(fixture.draw()), /last member.*Circle will be archived/s);
+  assert.match(text(fixture.draw()), /If this leaves Circle 02 empty/);
+  chooseLastSeat(fixture, "archive");
   await fixture.click("Confirm removal");
-  assert.deepEqual(fixture.calls, [{ url: "/api/ops/circle-assignments", method: "PATCH", body: { memberId: secondAssignment.memberId, circleId: secondCircle.id } }]);
+  assert.deepEqual(fixture.calls, [{ url: "/api/ops/circle-assignments", method: "PATCH", body: { memberId: secondAssignment.memberId, circleId: secondCircle.id, assignmentId: secondAssignment.assignmentId, lastSeatChoice: "archive" } }]);
+  assert.match(text(fixture.draw()), /Refreshing the saved Circle roster/);
+  fixture.update({ initialCircles: [firstCircle, { ...secondCircle, activeMembers: 0, status: "archived" }], initialAssignments: [firstAssignment] });
   const tree = fixture.draw();
   assert.equal(nodes(tree).some((node) => node.props?.href === `/ops/members/${firstAssignment.memberId}`), false, "only the selected roster is mounted");
   assert.equal(nodes(tree).some((node) => node.props?.href === `/ops/members/${secondAssignment.memberId}`), false);
@@ -576,7 +584,8 @@ test("conflict or incomplete responses never report a successful removal or eras
   ]) {
     const fixture = harness({ initialCircleId: firstCircle.id }, async () => response);
     fixture.click(`Remove ${firstAssignment.name} from ${firstCircle.name}`);
-    await fixture.click("Confirm removal");
+    chooseLastSeat(fixture);
+  await fixture.click("Confirm removal");
     const tree = fixture.draw();
     assert.ok(nodes(tree).some((node) => node.props?.href === `/ops/members/${firstAssignment.memberId}`));
     assert.ok(nodes(tree).some((node) => node.props?.role === "alert"));
@@ -645,7 +654,7 @@ test("activation needs members and confirmation, not a first meeting; response p
   await fixture.click("Confirm activation");
   assert.deepEqual(fixture.calls, [{ url: "/api/ops/circles", method: "PATCH", body: { circleId: firstCircle.id } }]);
   assert.match(text(fixture.draw()), /Shaper One/);
-  assert.match(text(fixture.draw()), /other requirements are met/);
+  assert.match(text(fixture.draw()), /Members can enter the room once their placement is revealed/);
   const empty = harness({ initialCircles: [{ ...firstCircle, activeMembers: 0 }], initialAssignments: [], initialCircleId: firstCircle.id });
   assert.equal(empty.button(`Activate ${firstCircle.name}`).props.disabled, true);
   empty.click(`Activate ${firstCircle.name}`);
@@ -675,6 +684,7 @@ test("preview interactions never fetch, refresh, or change rosters, Circle statu
   fixture.select(candidate.memberId);
   await fixture.submitAdd();
   fixture.click(`Remove ${firstAssignment.name} from ${firstCircle.name}`);
+  chooseLastSeat(fixture);
   await fixture.click("Confirm removal");
   fixture.click(`Activate ${firstCircle.name}`);
   await fixture.click("Confirm activation");
@@ -731,8 +741,13 @@ function destinationControl(fixture) {
   assert.ok(control, "Move review has a labeled destination selector");
   return control;
 }
+function chooseLastSeat(fixture, value = "vacant") {
+  const control = nodes(fixture.draw()).find(node => node.type === "select" && node.props["aria-label"] === "Last member decision");
+  if (control) control.props.onChange({ target: { value } });
+}
 function selectDestination(fixture, id = secondCircle.id) {
   destinationControl(fixture).props.onChange({ target: { value: id } });
+  chooseLastSeat(fixture);
 }
 function namedCircle(fixture, circle) {
   return nodes(fixture.draw()).find((node) => node.props?.id === `circle-${circle.id}`);
@@ -761,10 +776,14 @@ test("roster Move requires choosing another Circle, then posts its exact current
   assert.equal(fixture.calls.length, 1, "double clicks before rerender cannot launch two transfers");
   assert.deepEqual(fixture.calls[0], { url: "/api/ops/circle-transfers", method: "POST", body: {
     memberId: movableAssignment.memberId, fromCircleId: firstCircle.id,
-    assignmentId: movableAssignment.assignmentId, toCircleId: secondCircle.id,
+    assignmentId: movableAssignment.assignmentId, toCircleId: secondCircle.id, lastSeatChoice: "vacant",
   } });
   resolve(ok(movedResponse));
   await moving;
+  assert.match(text(fixture.draw()), /Refreshing the saved Circle roster/);
+  fixture.update({ initialCircles: [{ ...firstCircle, activeMembers: 0 }, { ...secondCircle, activeMembers: 2 }], initialAssignments: [
+    { ...movableAssignment, assignmentId: "201", circleId: secondCircle.id, assignedAt: movedResponse.transfer.assignedAt }, secondAssignment,
+  ] });
   assert.equal(nodes(circleRoster(fixture, firstCircle)).some((node) => node.type === "li" && node.key === "101"), false);
   assert.match(text(namedCircle(fixture, firstCircle)), /0 people · capacity 20/);
   assert.match(text(namedCircle(fixture, secondCircle)), /2 people · capacity 20/);
@@ -789,7 +808,7 @@ test("moving a couple into nineteen people can request review; a blank reason ke
     await fixture.click(reason ? "Request exception" : "Confirm move");
     assert.deepEqual(fixture.calls, [{ url: reason ? "/api/ops/circle-placement-reviews" : "/api/ops/circle-transfers", method: "POST", body: reason
       ? { memberId: movableAssignment.memberId, circleId: destination.id, reason }
-      : { memberId: movableAssignment.memberId, fromCircleId: firstCircle.id, assignmentId: movableAssignment.assignmentId, toCircleId: destination.id } }]);
+      : { memberId: movableAssignment.memberId, fromCircleId: firstCircle.id, assignmentId: movableAssignment.assignmentId, toCircleId: destination.id, lastSeatChoice: "vacant" } }]);
     assert.equal(fixture.refreshes(), 1);
     if (reason) {
       assert.match(text(namedCircle(fixture, destination)), /19 people/);
@@ -838,8 +857,9 @@ test("Move here from an assigned search result preselects the viewed destination
   assert.equal(destinationControl(fixture).props.value, secondCircle.id);
   assert.match(text(fixture.draw()), /Move First Member from Circle 01/);
   assert.deepEqual(fixture.calls, []);
+  chooseLastSeat(fixture);
   await fixture.click("Confirm move");
-  assert.deepEqual(fixture.calls[0].body, { memberId: match.memberId, fromCircleId: firstCircle.id, assignmentId: "101", toCircleId: secondCircle.id });
+  assert.deepEqual(fixture.calls[0].body, { memberId: match.memberId, fromCircleId: firstCircle.id, assignmentId: "101", toCircleId: secondCircle.id, lastSeatChoice: "vacant" });
 });
 
 test("failed, ambiguous, or mismatched transfer results keep the original roster and review intact", async () => {
@@ -922,12 +942,13 @@ test("changed assignment or newly closed destination invalidates transfer before
   assert.deepEqual(full.calls, []);
 });
 
-test("move review explains last-member archiving and forming-destination Foundations requirements", () => {
+test("move review separates the empty Circle decision from activation and Foundations completion", () => {
   const fixture = moveFixture({ initialCircles: [{ ...firstCircle, status: "active" }, { ...secondCircle, status: "forming" }] });
   fixture.click(`Move ${movableAssignment.name} from ${firstCircle.name}`);
   selectDestination(fixture);
-  assert.match(text(fixture.draw()), /activated before they can finish Foundations/);
-  assert.match(text(fixture.draw()), /Moving the last member archives the old Circle; its Block may also be archived/);
+  assert.match(text(fixture.draw()), /Members can enter the room once their placement is revealed/);
+  assert.match(text(fixture.draw()), /If this leaves Circle 01 empty/);
+  assert.doesNotMatch(text(fixture.draw()), /before they can finish Foundations|Moving the last member archives/);
 });
 
 test("cancel and switching viewed Circles clear a move destination without changing membership", () => {
@@ -1051,4 +1072,118 @@ test("retirement offers only valid lifecycle actions and keeps confirmation insi
     assert.ok(nodes(updated).some((node) => node.props?.["aria-label"] === "Confirm Circle archive"));
     assert.deepEqual(fixture.calls, []);
   }
+});
+
+const adminChoices = {
+  foundersCircleId: "ash-circle", initial: "B",
+  unplaced: [{ id: candidate.memberId, name: candidate.name }, { id: "77777777-7777-4777-8777-777777777777", name: "Second New Member" }],
+  affiliations: [{ id: "88888888-8888-4888-8888-888888888888", name: "Founder One" }],
+};
+function inputLabel(tree, label) {
+  const node = nodes(tree).find(node => node.type === "label" && text(node).trim() === label);
+  assert.ok(node, `label ${label} exists`);
+  return nodes(node).find(child => child.type === "input");
+}
+function namedSelect(fixture, label) {
+  const node = nodes(fixture.draw()).find(node => node.type === "select" && node.props["aria-label"] === label);
+  assert.ok(node, `select ${label} exists`);
+  return node;
+}
+
+test("bulk selection is exact, guarded while saving, and waits for authoritative roster data", async () => {
+  let resolve;
+  const fixture = harness({ adminChoices, initialCircleId: firstCircle.id }, () => new Promise(done => { resolve = done; }));
+  inputLabel(fixture.draw(), "Select all (2)").props.onChange({ target: { checked: true } });
+  assert.equal(inputLabel(fixture.draw(), "Select all (2)").props.checked, true);
+  const action = fixture.button(`Assign 2 to ${firstCircle.name}`);
+  const pending = action.props.onClick();
+  await action.props.onClick();
+  assert.equal(fixture.calls.length, 1);
+  assert.deepEqual(fixture.calls[0].body, { circleId: firstCircle.id, memberIds: adminChoices.unplaced.map(person => person.id), exceptionReason: "" });
+  const checkbox = inputLabel(fixture.draw(), candidate.name);
+  assert.ok(checkbox);
+  assert.ok(nodes(fixture.draw()).some(node => node.type === "fieldset" && node.props.disabled && nodes(node).some(child => child.type === "input" && child.props.type === "checkbox")));
+  resolve(ok({ assignments: adminChoices.unplaced.map((person, index) => ({ id: String(200 + index), memberId: person.id, circleId: firstCircle.id, created: true, assignedAt: "2026-12-08T17:00:00Z" })) }));
+  await pending;
+  assert.match(text(fixture.draw()), /Refreshing the saved Circle roster/);
+  assert.equal(fixture.button(`Manage Circle — ${secondCircle.name}`).props.disabled, true);
+  assert.equal(fixture.refreshes(), 1);
+  fixture.update({ initialAssignments: [...defaults.initialAssignments], initialCircles: [...defaults.initialCircles] });
+  assert.equal(fixture.button(`Manage Circle — ${secondCircle.name}`).props.disabled, false);
+  assert.equal(inputLabel(fixture.draw(), "Select all (2)").props.checked, false);
+});
+
+test("bulk choices clear when changing Circles and invalid responses never claim successful placement", async () => {
+  const fixture = harness({ adminChoices, initialCircleId: firstCircle.id }, async () => ok({ assignments: [] }));
+  inputLabel(fixture.draw(), candidate.name).props.onChange({ target: { checked: true } });
+  fixture.open(secondCircle);
+  assert.equal(inputLabel(fixture.draw(), candidate.name).props.checked, false);
+  inputLabel(fixture.draw(), candidate.name).props.onChange({ target: { checked: true } });
+  await fixture.click(`Assign 1 to ${secondCircle.name}`);
+  assert.match(text(fixture.draw()), /response could not be verified/);
+  assert.doesNotMatch(text(fixture.draw()), /Placed the selected members/);
+  assert.equal(fixture.refreshes(), 0);
+  assert.equal(inputLabel(fixture.draw(), candidate.name).props.checked, true);
+});
+
+test("additional founder seats use their own endpoint mode and never move the primary Ash assignment", async () => {
+  const founder = { ...firstAssignment, assignmentId: "ash-primary", circleId: adminChoices.foundersCircleId,
+    memberId: adminChoices.affiliations[0].id, name: "Founder One", assignmentKind: "primary" };
+  const fixture = harness({ adminChoices, initialCircleId: firstCircle.id, initialAssignments: [...defaults.initialAssignments, founder] },
+    async () => ok({ seat: { created: true, id: "additional-201" } }));
+  assert.match(text(fixture.draw()), /keeps their primary Circle, including Ash, unchanged/);
+  namedSelect(fixture, "Additional Circle seat").props.onChange({ target: { value: founder.memberId } });
+  await fixture.click(`Add to ${firstCircle.name}`);
+  assert.deepEqual(fixture.calls[0].body, { circleId: firstCircle.id, memberId: founder.memberId, kind: "affiliation", exceptionReason: "" });
+  const additional = { ...founder, assignmentId: "additional-201", circleId: firstCircle.id, assignmentKind: "affiliation" };
+  fixture.update({ initialAssignments: [...defaults.initialAssignments, founder, additional], initialCircles: [{ ...firstCircle, activeMembers: 2 }, secondCircle] });
+  assert.equal(fixture.button(`Move ${founder.name} from ${firstCircle.name}`).props.disabled, true);
+  assert.match(text(circleRoster(fixture, firstCircle)), /Additional Circle/);
+  assert.equal(fixture.button(`Remove ${founder.name} from ${firstCircle.name}`).props.disabled, false);
+});
+
+test("last-member removal requires an explicit decision and replacement must name an eligible person", async () => {
+  const fixture = harness({ adminChoices, initialCircleId: firstCircle.id }, async () => ok({ assignment: {
+    circleId: firstCircle.id, circleStatus: "forming", blockId: firstCircle.blockId, blockStatus: "forming",
+  } }));
+  fixture.click(`Remove ${firstAssignment.name} from ${firstCircle.name}`);
+  assert.equal(fixture.button("Confirm removal").props.disabled, true);
+  await fixture.click("Confirm removal");
+  assert.equal(fixture.calls.length, 0);
+  chooseLastSeat(fixture, "replace");
+  assert.equal(fixture.button("Confirm removal").props.disabled, true);
+  namedSelect(fixture, "Replacement founder or admin").props.onChange({ target: { value: "forged-person" } });
+  await fixture.click("Confirm removal");
+  assert.equal(fixture.calls.length, 0);
+  namedSelect(fixture, "Replacement founder or admin").props.onChange({ target: { value: adminChoices.affiliations[0].id } });
+  assert.equal(fixture.button("Confirm removal").props.disabled, false);
+  await fixture.click("Confirm removal");
+  assert.deepEqual(fixture.calls[0].body, { memberId: firstAssignment.memberId, circleId: firstCircle.id,
+    assignmentId: firstAssignment.assignmentId, lastSeatChoice: "replace", replacementMemberId: adminChoices.affiliations[0].id });
+  assert.match(text(fixture.draw()), /Refreshing the saved Circle roster/);
+});
+
+test("last-seat replacement state clears on a different confirmation and archive sends no old replacement", async () => {
+  const fixture = harness({ adminChoices, initialCircleId: firstCircle.id }, async () => ok({ assignment: {
+    circleId: firstCircle.id, circleStatus: "archived", blockId: firstCircle.blockId, blockStatus: "forming",
+  } }));
+  fixture.click(`Remove ${firstAssignment.name} from ${firstCircle.name}`);
+  chooseLastSeat(fixture, "replace");
+  namedSelect(fixture, "Replacement founder or admin").props.onChange({ target: { value: adminChoices.affiliations[0].id } });
+  chooseLastSeat(fixture, "archive");
+  await fixture.click("Confirm removal");
+  assert.equal(fixture.calls[0].body.lastSeatChoice, "archive");
+  assert.equal(Object.hasOwn(fixture.calls[0].body, "replacementMemberId"), false);
+});
+
+test("vacant Circles remain browsable and the next initial updates from authoritative naming choices", async () => {
+  const vacant = { ...secondCircle, status: "vacant", activeMembers: 0 };
+  const fixture = harness({ adminChoices, initialCircles: [firstCircle, vacant] });
+  assert.ok(namedCircle(fixture, vacant));
+  assert.match(text(fixture.draw()), /next Circle starts with B/);
+  await fixture.create("Cedar");
+  assert.equal(fixture.calls.length, 0);
+  assert.match(text(fixture.draw()), /must start with B/);
+  fixture.update({ adminChoices: { ...adminChoices, initial: "A" } });
+  assert.match(text(fixture.draw()), /next Circle starts with A/);
 });

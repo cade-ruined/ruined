@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 import { isTrustedPlatformOrigin } from "@/lib/auth/request";
 import { getCurrentPlatformViewer } from "@/lib/auth/session";
-import { OpsRepositoryError, transferMemberToCircle } from "@/lib/platform/ops-repository";
+import { OpsRepositoryError, transferMemberToCircle, type LastSeatChoice } from "@/lib/platform/ops-repository";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,11 +17,17 @@ export async function POST(request: Request) {
   if (!viewer) return json({ error: "Operator account access is required." }, 401);
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return json({ error: "JSON is required." }, 415);
   const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Choose the current placement and destination Circle." }, 400);
+  if (body.lastSeatChoice !== undefined && (typeof body.lastSeatChoice !== "string" || !["archive", "vacant", "replace"].includes(body.lastSeatChoice))) return json({ error: "Choose what happens to the empty Circle." }, 400);
+  if (body.replacementMemberId !== undefined && typeof body.replacementMemberId !== "string") return json({ error: "Choose a replacement founder or admin." }, 400);
+  if (body.lastSeatChoice === "replace" && (typeof body.replacementMemberId !== "string" || !body.replacementMemberId.trim())) return json({ error: "Choose a replacement founder or admin." }, 400);
   try {
     const transfer = await transferMemberToCircle({
       actorAuthUserId: viewer.authUserId,
       exceptionReason: typeof body?.exceptionReason === "string" ? body.exceptionReason : undefined,
       reviewId: typeof body?.reviewId === "string" ? body.reviewId : undefined,
+      ...(typeof body?.lastSeatChoice === "string" ? { lastSeatChoice: body.lastSeatChoice as LastSeatChoice } : {}),
+      ...(typeof body?.replacementMemberId === "string" ? { replacementMemberId: body.replacementMemberId } : {}),
       assignmentId: typeof body?.assignmentId === "string" ? body.assignmentId : "",
       fromCircleId: typeof body?.fromCircleId === "string" ? body.fromCircleId : "",
       memberId: typeof body?.memberId === "string" ? body.memberId : "",

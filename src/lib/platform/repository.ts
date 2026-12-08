@@ -36,6 +36,8 @@ export type OperatorMemberDirectoryFilter =
   | "all"
   | "attention"
   | "foundations"
+  | "foundations_not_started"
+  | "foundations_completed"
   | "unassigned";
 
 export type OperatorMemberDirectoryPage = {
@@ -594,7 +596,8 @@ export async function getMemberPlatformSnapshot(
       select assignment.circle_id
       from circle_member_assignments assignment
       where assignment.member_id = member.id and assignment.ended_at is null
-        and private.ruined_member_circle_is_revealed(lifecycle.member_id)
+        and coalesce(to_jsonb(assignment)->>'assignment_kind','primary')='primary'
+        and private.ruined_circle_seat_is_revealed(lifecycle.member_id, assignment.circle_id)
       order by assignment.assigned_at desc
       limit 1
     ) active_circle on true
@@ -624,7 +627,10 @@ export async function getMemberPlatformSnapshot(
   const row = rows[0];
   if (!row) return null;
 
-  const foundationsProgress = Math.min(100, Math.max(0, Number(row.foundations_progress ?? 0)));
+  // Live-cohort graduation is recorded in lifecycle without fabricating a
+  // digital enrollment. That completion must take precedence over its absence.
+  const foundationsProgress = row.foundations_state === "completed"
+    ? 100 : Math.min(100, Math.max(0, Number(row.foundations_progress ?? 0)));
   return {
     accountState: row.account_state,
     artifactState: row.artifact_state,
@@ -700,7 +706,8 @@ function operatorMemberSummary(
   row: OperatorMemberRow,
   includeOperationalContact = true,
 ): OperatorMemberSummary {
-  const foundationsProgress = Math.min(100, Math.max(0, Number(row.foundations_progress ?? 0)));
+  const foundationsProgress = row.foundations_state === "completed"
+    ? 100 : Math.min(100, Math.max(0, Number(row.foundations_progress ?? 0)));
   return {
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
     archivedAt: row.archived_at ? new Date(row.archived_at).toISOString() : null,
@@ -741,6 +748,8 @@ function normalizeOperatorMemberDirectoryFilter(
   if (
     filter === "attention" ||
     filter === "foundations" ||
+    filter === "foundations_not_started" ||
+    filter === "foundations_completed" ||
     filter === "unassigned"
   ) {
     return filter;
@@ -824,6 +833,7 @@ export async function getOperatorMemberDirectoryPage(
         select assignment.circle_id
         from circle_member_assignments assignment
         where assignment.member_id = member.id and assignment.ended_at is null
+        and coalesce(to_jsonb(assignment)->>'assignment_kind','primary')='primary'
         order by assignment.assigned_at desc
         limit 1
       ) active_circle on true
@@ -885,7 +895,9 @@ export async function getOperatorMemberDirectoryPage(
               or lifecycle.standing_state in ('paused', 'cancellation_requested')
             )
           )
-          or (${filter}::text = 'foundations' and lifecycle.foundations_state <> 'completed')
+          or (${filter}::text = 'foundations' and lifecycle.foundations_state = 'in_progress')
+          or (${filter}::text = 'foundations_not_started' and lifecycle.foundations_state = 'not_started')
+          or (${filter}::text = 'foundations_completed' and lifecycle.foundations_state = 'completed')
           or (
             ${filter}::text = 'unassigned'
             and lifecycle.account_state = 'active'
@@ -980,6 +992,7 @@ export async function getOperatorDashboard(
       select assignment.circle_id
       from circle_member_assignments assignment
       where assignment.member_id = member.id and assignment.ended_at is null
+        and coalesce(to_jsonb(assignment)->>'assignment_kind','primary')='primary'
       order by assignment.assigned_at desc
       limit 1
     ) active_circle on true
@@ -1074,6 +1087,7 @@ export async function getOperatorDashboard(
           select 1
           from circle_member_assignments assignment
           where assignment.member_id = scoped_member.id
+            and coalesce(to_jsonb(assignment)->>'assignment_kind','primary')='primary'
             and assignment.ended_at is null
         )
       ) as unassigned_members

@@ -85,12 +85,10 @@ type MemberPresentationMode = {
   completed: boolean;
   error: string | null;
   futureLetterCompleted: boolean;
-  hasActiveCircle: boolean;
   maxMomentIndex: number;
   onComplete: () => Promise<boolean>;
   onFutureLetterComplete: () => Promise<boolean>;
   onMomentChange: (index: number, momentId: string) => void;
-  onViewCircle: () => void;
   pending: boolean;
   progressLabel: string;
   progressPercent: number;
@@ -867,12 +865,8 @@ function renderMoment(props: RenderMomentProps) {
               props.setClosingOverview(true);
               return;
             }
-            if (!props.member.hasActiveCircle) {
-              props.member.onViewCircle();
-              return;
-            }
             if (await props.member.onComplete()) {
-              props.member.onViewCircle();
+              props.setClosingOverview(true);
             }
           }}
           selected={props.selectedResponses}
@@ -1488,9 +1482,7 @@ function ClosingMoment({
               transition={revealFor(reducedMotion, 0.8, 0.7)}
             >
               {member && !member.completed
-                ? member.hasActiveCircle
-                  ? "YOUR PEOPLE ARE WAITING."
-                  : "YOUR PLACE IS SAVED."
+                ? "THE FINAL MOMENT."
                 : content.welcome.secondaryTitle}
             </motion.h3>
           </div>
@@ -1501,9 +1493,7 @@ function ClosingMoment({
                   You have reached the final Foundations moment.
                 </p>
                 <p>
-                  {member.hasActiveCircle
-                    ? "Your Circle has been approved. Complete this beginning to meet your people and join their next scheduled WHY and BUILD meetings."
-                    : "We are finding the right Circle for you. Your progress is saved; review your preferences while the team confirms your placement."}
+                  Save your final moment here. Once the team confirms your graduation, you’ll hear from us about your Circle.
                 </p>
                 {member.error ? (
                   <p className={styles.memberCompletionError} role="alert">
@@ -1525,9 +1515,7 @@ function ClosingMoment({
               {member && !member.completed
                 ? member.pending
                   ? "Completing"
-                  : member.hasActiveCircle
-                    ? "Reveal my Circle"
-                    : "Circle preferences"
+                  : "Save final moment"
                 : content.welcome.actionLabel}
             </span>
             <span aria-hidden>→</span>

@@ -147,7 +147,7 @@ export default function OpsOverview({ data }: { data: OpsOverviewData }) {
         </section>
 
         {attention.length > 0 ? <section className="col-span-2 grid grid-cols-2 gap-3 lg:col-span-12 lg:grid-cols-3" aria-label="Needs attention now">
-          {attention.map(item => <Link key={item.href} href={item.href} className="operator-emphasis flex min-w-0 items-start gap-3 rounded-none px-4 py-3 transition-colors hover:bg-[var(--operator-wait-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current" data-operator-tone="wait">
+          {attention.map(item => <Link key={`${item.href}:${item.label}`} href={item.href} className="operator-emphasis flex min-w-0 items-start gap-3 rounded-none px-4 py-3 transition-colors hover:bg-[var(--operator-wait-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current" data-operator-tone="wait">
             <span className="shrink-0 text-xl font-semibold tabular-nums">{item.count}</span>
             <span className="min-w-0"><span className="block text-sm leading-snug">{item.label} <span aria-hidden="true">↗</span></span>{item.oldestAt ? <span className="mt-1 block text-xs text-[color:var(--operator-muted)]">Oldest · {formatExperienceDate(item.oldestAt)}</span> : null}</span>
           </Link>)}

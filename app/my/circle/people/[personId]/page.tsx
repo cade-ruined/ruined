@@ -30,11 +30,12 @@ function personFromCircle(
   return null;
 }
 
-export default async function CirclePersonPage({ params }: { params: Promise<{ personId: string }> }) {
+export default async function CirclePersonPage({ params, searchParams }: { params: Promise<{ personId: string }>; searchParams: Promise<{circleId?: string}> }) {
   const { personId } = await params;
+  const { circleId } = await searchParams ?? {};
   const context = await getMembershipPageContext(
     PREVIEW_MEMBER_CIRCLE,
-    getMemberCircle,
+    id => getMemberCircle(id, circleId),
     "Circle profile",
   );
   if (context.state === "signed_out") redirect("/my/access");

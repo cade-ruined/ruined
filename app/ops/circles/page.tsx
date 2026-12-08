@@ -17,6 +17,8 @@ import {
   getOpsCircleManagementOptions,
   getOpsCircleMemberAssignments,
   getOpsCircleSummaries,
+  getCircleAdminChoices,
+  type CircleAdminChoices,
   type OpsCircleMemberAssignment,
   type OpsCircleManagementOptions,
   type OpsCircleSummary,
@@ -43,6 +45,7 @@ export default async function OperationsCirclesPage({
   if (context.state === "denied") return <PlatformUnavailable reason="operator_access" />;
   if (!context.dashboard) return <PlatformUnavailable accessHref="/ops/access" />;
 
+  let adminChoices: CircleAdminChoices | undefined;
   let circles: OpsCircleSummary[] | undefined;
   let managementOptions: OpsCircleManagementOptions | undefined;
   let placementMembers = context.dashboard.members;
@@ -57,6 +60,17 @@ export default async function OperationsCirclesPage({
   if (context.state === "preview") {
     circles = PREVIEW_OPS_CIRCLES;
     managementOptions = PREVIEW_OPS_CIRCLE_MANAGEMENT;
+    // The preview's active Member 01 also represents a member administrator.
+    // Member 03 remains invited and is intentionally excluded from bulk placement.
+    adminChoices = {
+      initial: "B",
+      foundersCircleId: "preview-founders-circle",
+      affiliations: context.dashboard.members.filter(member => member.memberId === "preview-01")
+        .map(member => ({ id: member.memberId, name: member.name })),
+      unplaced: context.dashboard.members.filter(member => !member.circleName && member.accountState === "active"
+        && member.billingState === "active" && ["onboarding", "active"].includes(member.programState))
+        .map(member => ({ id: member.memberId, name: member.name })),
+    };
     // Static preview fixtures only; connected rosters always resolve exact Circle IDs below.
     assignments = circles.flatMap((circle) => context.dashboard!.members.filter((member) => member.circleName === circle.name).map((member) => ({
       ...member, assignmentId: `preview-assignment-${member.memberId}`, assignedAt: "2026-08-01T00:00:00.000Z", circleId: circle.id,
@@ -80,14 +94,16 @@ export default async function OperationsCirclesPage({
   }
   if (context.role === "ops_admin" && context.viewer) {
     try {
-      const [circleRows, options, roster, directory] = await Promise.all([
+      const [circleRows, options, roster, directory, choices] = await Promise.all([
         getOpsCircleSummaries(context.viewer.authUserId),
         getOpsCircleManagementOptions(context.viewer.authUserId, initialCircleId),
         getOpsCircleMemberAssignments(context.viewer.authUserId),
         // Search should find people, not silently hide them because they need setup or already have a Circle.
         getOperatorMemberDirectoryPage(context.viewer.authUserId, { filter: memberQuery ? "all" : "unassigned", query: memberQuery, page: requestedMemberPage }),
+        getCircleAdminChoices(context.viewer.authUserId),
       ]);
       if (!directory) throw new Error("Member directory unavailable");
+      adminChoices = choices;
       circles = circleRows;
       managementOptions = options;
       assignments = roster;
@@ -143,6 +159,7 @@ export default async function OperationsCirclesPage({
         initialAssignments={assignments}
         candidates={placementMembers}
         candidateTotal={candidateTotal}
+        adminChoices={adminChoices}
         candidatePage={candidatePage}
         candidatePageCount={candidatePageCount}
         pinnedMemberId={pinnedMemberId}

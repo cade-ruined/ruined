@@ -36,7 +36,9 @@ function MemberPortrait({
 
 export default function CircleMemberCluster({
   members,
+  circleQuery = "",
 }: {
+  circleQuery?: string;
   members: PrivacySafePersonSummary[];
 }) {
   const visibleMembers = members;
@@ -118,7 +120,7 @@ export default function CircleMemberCluster({
             <Link
               className={`${actions.action} ${actions.primary}`}
               data-circle-profile-link
-              href={selected.publicProfileHref ?? `/my/circle/people/${encodeURIComponent(selected.id)}`}
+              href={selected.publicProfileHref ?? `/my/circle/people/${encodeURIComponent(selected.id)}${circleQuery}`}
             >
               {selected.publicProfileHref ? "Public profile" : "Circle profile"}
             </Link>

@@ -18,7 +18,7 @@ const [helper, model, repository, preview, chatRoute, meetRoute, experienceAcces
 
 test("member models expose protected communication routes without raw Google links", () => {
   assert.match(model, /communication:\s*\{[\s\S]*chatHref: string \| null/);
-  assert.match(repository, /chatHref: chatReady \? "\/api\/my\/circle\/chat" : null/);
+  assert.match(repository, /chatHref: chatReady \? \(circleRows\.length > 1 \? `\/api\/my\/circle\/chat\?circleId=\$\{circle\.circle_id\}` : "\/api\/my\/circle\/chat"\) : null/);
   assert.match(repository, /`\/api\/my\/experiences\/\$\{encodeURIComponent\(row\.id\)\}\/join`/);
   assert.doesNotMatch(preview, /https:\/\/(?:chat|meet)\.google\.com/);
 });
@@ -58,20 +58,20 @@ test("Chat and Meet redirects reauthorize members and never cache destinations",
     assert.match(route, /status: 303/);
     assert.match(route, /"Referrer-Policy": "no-referrer"/);
   }
-  assert.match(chatRoute, /getMemberCircleChatDestination\(viewer\.authUserId\)/);
+  assert.match(chatRoute, /getMemberCircleChatDestination\(viewer\.authUserId, request \? new URL\(request\.url\)\.searchParams\.get\("circleId"\)/);
   assert.match(meetRoute, /getMemberExperienceMeetingDestination\([\s\S]*viewer\.authUserId[\s\S]*experienceId/);
   assert.match(repository, /requireMemberCapability\(identity, "circle\.read"\)/);
   const meetingAccess = repository.slice(repository.indexOf("export async function getMemberExperienceMeetingDestination"), repository.indexOf("export async function getMemberExperiences"));
   assert.match(meetingAccess, /const fullExperienceAccess = memberCan\(access, "experiences\.member"\)/);
   assert.match(meetingAccess, /const invitedExperienceIds = await getEligibleExplicitExperienceInvitationIds\(authUserId\)/);
   assert.match(meetingAccess, /if \(!fullExperienceAccess && !memberCan\(access, "circle\.read"\) && !invitedExperienceIds\.includes\(experienceId\)\) throw new MembershipAccessDeniedError/);
-  assert.match(meetingAccess, /and \(\$\{fullExperienceAccess\} or \(experience\.visibility = 'circle' and experience\.circle_id = scope\.circle_id\)\s+or experience\.id = any\(\$\{sql\.array\(invitedExperienceIds\)\}::uuid\[\]\)\)/);
-  assert.match(meetingAccess, /active_circle\.status = 'active'/);
-  assert.match(meetingAccess, /member_assignment\.assigned_at <= statement_timestamp\(\)/);
-  assert.match(meetingAccess, /active_circle\.activated_at <= statement_timestamp\(\)/);
+  assert.match(meetingAccess, /and \(\$\{fullExperienceAccess\} or \(experience\.visibility = 'circle' and experience\.circle_id = any\(scope\.circle_ids\)\)\s+or experience\.id = any\(\$\{sql\.array\(invitedExperienceIds\)\}::uuid\[\]\)\)/);
+  assert.match(meetingAccess, /private\.ruined_circle_seat_is_revealed\(lifecycle\.member_id, seat\.circle_id\)/);
+  assert.match(meetingAccess, /seat\.assigned_at <= statement_timestamp\(\)/);
+  assert.match(meetingAccess, /seat\.ended_at is null/);
   assert.match(repository, /member_assignment\.ended_at is null/);
-  assert.match(repository, /experience\.visibility = 'circle' and experience\.circle_id = scope\.circle_id/);
-  assert.match(repository, /experience\.visibility = 'block' and experience\.block_id = scope\.block_id/);
+  assert.match(repository, /experience\.visibility = 'circle' and experience\.circle_id = any\(scope\.circle_ids\)/);
+  assert.match(repository, /experience\.visibility = 'block' and experience\.block_id = any\(scope\.block_ids\)/);
   assert.match(repository, /experience\.registration_mode = 'none'[\s\S]*or registration\.status = 'registered'/);
   assert.match(repository, /experience\.visibility = 'invite_only'[\s\S]*registration\.status in \('external_pending', 'registered', 'waitlisted'\)/);
 });

@@ -41,7 +41,9 @@ test("search and filters are applied to all records before global sorting", () =
   assert.match(directoryQuery, /strpos\(lower\(coalesce\(circle\.name/);
   assert.match(directoryQuery, /strpos\(lower\(coalesce\(membership_block\.name/);
   assert.match(directoryQuery, /lifecycle\.billing_state = 'attention_required'/);
-  assert.match(directoryQuery, /lifecycle\.foundations_state <> 'completed'/);
+  assert.match(directoryQuery, /lifecycle\.foundations_state = 'in_progress'/);
+  assert.match(directoryQuery, /lifecycle\.foundations_state = 'not_started'/);
+  assert.match(directoryQuery, /lifecycle\.foundations_state = 'completed'/);
   assert.match(directoryQuery, /active_circle\.circle_id is null/);
   assert.match(directoryQuery, /totalResults: members\.length/);
   assert.match(directoryQuery, /sortOperatorMembers/);

@@ -154,6 +154,9 @@ const migrations = [
   "../db/migrations/20261130233000_manual_foundations_badges.sql",
   "../db/migrations/20261202190000_calendar_invitation_windows.sql",
   "../db/migrations/20261202200000_foundations_graduation_attestations.sql",
+  "../db/migrations/20261202210000_graduation_circle_workflow.sql",
+  "../db/migrations/20261202211000_circle_affiliations_and_retention.sql",
+  "../db/migrations/20261202212000_circle_partner_scope.sql",
 ];
 
 function migrationBody(migration, migrationName) {

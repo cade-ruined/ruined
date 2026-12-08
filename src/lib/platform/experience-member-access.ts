@@ -79,6 +79,7 @@ async function standingFounderMembers(
       and email_address.verification_state = 'verified'
     join circle_member_assignments assignment on assignment.member_id = member.id
       and assignment.circle_id = ${FOUNDERS_CIRCLE_ID}::uuid
+      and coalesce(to_jsonb(assignment)->>'assignment_kind','primary')='primary'
       and assignment.assigned_at <= statement_timestamp()
     join circles circle on circle.id = assignment.circle_id
       and circle.activated_at <= statement_timestamp()
@@ -217,7 +218,7 @@ export async function memberEligibleForOperatorInvitation(
 }
 
 /** Read-only allowlist for Calendar/Meet while the rest of a member's profile remains held. */
-export async function getEligibleExplicitExperienceInvitationIds(authUserId: string): Promise<string[]> {
+export async function getEligibleExplicitExperienceInvitationIds(authUserId: string, includeStanding = true): Promise<string[]> {
   const { getApplicationDatabase } = await import("@/lib/database/server");
   // This allowlist is read-only and does not lock evidence. Keep it on the
   // caller's scoped read pool; READ COMMITTED adds no cross-query snapshot.
@@ -226,7 +227,7 @@ export async function getEligibleExplicitExperienceInvitationIds(authUserId: str
     where auth_user_id = ${authUserId}::uuid and status = 'active' and member_id is not null`;
   const memberId = accounts[0]?.member_id;
   if (!memberId) return [];
-  if (await memberHasStandingFounderInvitation(tx, memberId)) {
+  if (includeStanding && await memberHasStandingFounderInvitation(tx, memberId)) {
     const invitations = await tx<Array<{ id: string }>>`
       select experience.id
       from experiences experience
@@ -378,7 +379,7 @@ async function evaluateExperienceMemberAccess(
       from circle_member_assignments assignment
       join circles circle on circle.id = assignment.circle_id and circle.status = 'active'
       where assignment.member_id = ${memberId}::uuid
-        and private.ruined_member_circle_is_revealed(assignment.member_id)
+        and private.ruined_circle_seat_is_revealed(assignment.member_id, assignment.circle_id)
         and assignment.circle_id = ${experience.circle_id}::uuid
         and assignment.ended_at is null
         and assignment.assigned_at <= statement_timestamp()
@@ -397,7 +398,7 @@ async function evaluateExperienceMemberAccess(
         on block_assignment.circle_id = circle.id and block_assignment.ended_at is null
       join membership_blocks block on block.id = block_assignment.block_id and block.status = 'active'
       where member_assignment.member_id = ${memberId}::uuid
-        and private.ruined_member_circle_is_revealed(member_assignment.member_id)
+        and private.ruined_circle_seat_is_revealed(member_assignment.member_id, member_assignment.circle_id)
         and member_assignment.ended_at is null
         and member_assignment.assigned_at <= statement_timestamp()
         and circle.activated_at <= statement_timestamp()

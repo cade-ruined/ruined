@@ -36,7 +36,7 @@ const [
   source("db/migrations/20260825_membership_foundations_circle_gate.sql"),
 ]);
 
-test("legacy completion still requires a Circle without making it a condition for starting or progressing", () => {
+test("legacy work can be finished before the member is assigned a Circle", () => {
   const start = functionSource(
     repository,
     "export async function startMemberFoundations",
@@ -45,7 +45,7 @@ test("legacy completion still requires a Circle without making it a condition fo
   const progress = functionSource(
     repository,
     "export async function recordMemberFoundationProgress",
-    "export function isCircleCompletionConstraint",
+    "export async function completeMemberFoundations",
   );
   const completion = functionSource(
     repository,
@@ -55,24 +55,10 @@ test("legacy completion still requires a Circle without making it a condition fo
 
   assert.doesNotMatch(start, /circle_member_assignments|CircleRequired/);
   assert.doesNotMatch(progress, /circle_member_assignments|CircleRequired/);
-  assert.match(completion, /from circle_member_assignments assignment/);
-  assert.match(completion, /assignment\.ended_at is null/);
-  assert.match(completion, /assignment\.assigned_at <= statement_timestamp\(\)/);
-  assert.match(completion, /circle\.status = 'active'/);
-  assert.match(completion, /circle\.activated_at <= statement_timestamp\(\)/);
-  assert.match(completion, /CircleRequiredForFoundationCompletionError/);
-  assert.match(completion, /for no key update of circle/);
-  assert.doesNotMatch(completion, /for (?:no key )?update of assignment/);
-  assert.match(completion, /completed_at = coalesce\(completed_at, statement_timestamp\(\)\)/);
-  assert.match(completion, /returning completed_at, completion_circle_assignment_id/);
-  assert.equal(
-    completion.match(/\$\{completion\.completed_at\}/g)?.length,
-    3,
-    "lifecycle and both completion history events must share the durable completion time",
-  );
+  assert.doesNotMatch(completion,/from circle_member_assignments|update member_lifecycle|update foundation_enrollments/);
+  assert.match(completion,/insert into foundation_unit_progress/);
+  assert.match(shell,/Save final moment/);
 
-  assert.match(shell, /YOUR PLACE IS SAVED/);
-  assert.match(shell, /Reveal my Circle/);
 });
 
 test("Foundations writes derive member, progress, version, and Circle proof on the server", () => {
@@ -89,7 +75,7 @@ test("Foundations writes derive member, progress, version, and Circle proof on t
   assert.match(apiRoute, /const viewer = await getCurrentPlatformViewer\(\)/);
   assert.match(apiRoute, /recordMemberFoundationProgress\(viewer, body\.momentId\)/);
   assert.match(apiRoute, /completeMemberFoundations\(viewer\)/);
-  assert.match(apiRoute, /code: "circle_required"/);
+  assert.doesNotMatch(apiRoute, /code: "circle_required"/);
   assert.ok(
     (repository.match(/program_record\.slug = 'ruined-foundations'/g) ?? []).length >= 3,
     "published versions and enrollments must stay scoped to the Ruined Foundations program",
@@ -105,18 +91,9 @@ test("Foundations history gives Postgres explicit JSON identifier types", () => 
     repository,
     /jsonb_build_object\('enrollment_id', \$\{enrollment\.id\}::uuid\)/,
   );
-  assert.equal(
-    repository.match(/'enrollment_id', \$\{enrollment\.id\}::uuid/g)?.length,
-    3,
-  );
-  assert.equal(
-    repository.match(/'circle_id', \$\{circle\.circle_id\}::uuid/g)?.length,
-    2,
-  );
-  assert.equal(
-    repository.match(/'circle_assignment_id', \$\{completionProof\}::bigint/g)?.length,
-    2,
-  );
+  const completion=repository.slice(repository.indexOf("export async function completeMemberFoundations"));
+  assert.match(completion,/insert into foundation_unit_progress/);
+  assert.doesNotMatch(completion,/from circle_member_assignments|update member_lifecycle|update foundation_enrollments/);
 });
 
 test("the retained legacy program still saves only sequential moment position and cannot arrow past completion", () => {

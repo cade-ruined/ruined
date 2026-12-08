@@ -1747,6 +1747,7 @@ function directoryPerson(row: DirectoryRow): PrivacySafePersonSummary {
 
 export async function getMemberCircle(
   authUserId: string,
+  requestedCircleId?: string,
 ): Promise<MemberCircleSnapshot | null> {
   const identity = await requireMemberIdentity(authUserId);
   const access = deriveMemberAccessPolicy(identity, identity.cancellationEffectiveAt);
@@ -1781,16 +1782,15 @@ export async function getMemberCircle(
     left join membership_blocks membership_block
       on membership_block.id = block_assignment.block_id
     where member_assignment.member_id = ${identity.memberId}::uuid
-      and private.ruined_member_circle_is_revealed(member_assignment.member_id)
+      and private.ruined_circle_seat_is_revealed(member_assignment.member_id, member_assignment.circle_id)
       and member_assignment.ended_at is null
       and member_assignment.assigned_at <= statement_timestamp()
       and circle.status in ('forming', 'active')
       and (circle.status = 'forming' or circle.activated_at <= statement_timestamp())
       and (circle.ends_at is null or circle.ends_at >= statement_timestamp())
-    order by member_assignment.assigned_at desc
-    limit 1
+    order by (member_assignment.assignment_kind = 'primary') desc, circle.name, circle.id
   `;
-  const circle = circleRows[0];
+  const circle = requestedCircleId === undefined ? circleRows[0] : circleRows.find(row => row.circle_id === requestedCircleId);
   if (!circle) {
     return {
       access,
@@ -1951,7 +1951,9 @@ export async function getMemberCircle(
         and experience.visibility = 'circle'
         and ${circle.circle_status === "active"}
         and experience.status in ('published', 'completed')
-      order by experience.starts_at desc
+      order by (coalesce(experience.ends_at,experience.starts_at) >= statement_timestamp()) desc,
+        case when coalesce(experience.ends_at,experience.starts_at) >= statement_timestamp() then experience.starts_at end asc,
+        experience.starts_at desc, experience.id
       limit 12
     `,
     sql<Array<{ description: string | null; href: string; id: string; label: string }>>`
@@ -2005,6 +2007,7 @@ export async function getMemberCircle(
         ? { id: circle.block_id, name: circle.block_name, status: circle.block_status }
         : null,
     revealStatus: "revealed",
+    availableCircles: circleRows.map(row => ({ id: row.circle_id, name: row.circle_name })),
     circle: {
       story: circle.circle_story,
       id: circle.circle_id,
@@ -2012,7 +2015,7 @@ export async function getMemberCircle(
       status: circle.circle_status,
     },
     communication: {
-      chatHref: chatReady ? "/api/my/circle/chat" : null,
+      chatHref: chatReady ? (circleRows.length > 1 ? `/api/my/circle/chat?circleId=${circle.circle_id}` : "/api/my/circle/chat") : null,
       chatState: chatReady ? "ready" : "unavailable",
     },
     meetings: meetingRows.map(row => experienceFromRow(row)),
@@ -2024,10 +2027,11 @@ export async function getMemberCircle(
 
 export async function getMemberCircleChatDestination(
   authUserId: string,
+  requestedCircleId?: string,
 ): Promise<string | null> {
   const identity = await requireMemberIdentity(authUserId);
   requireMemberCapability(identity, "circle.read");
-  if (!memberCircleIsRevealed(identity)) return null;
+  if (!memberCircleIsRevealed(identity) || (requestedCircleId !== undefined && !UUID.test(requestedCircleId))) return null;
   const sql = getApplicationDatabase();
   const googleLivemode = googleCommunicationLivemode();
   const rows = await sql<Array<{ metadata: unknown }>>`
@@ -2045,10 +2049,11 @@ export async function getMemberCircleChatDestination(
       and link.external_entity_type = 'chat_space'
       and link.livemode = ${googleLivemode}
     where member_assignment.member_id = ${identity.memberId}::uuid
-      and private.ruined_member_circle_is_revealed(member_assignment.member_id)
+      and private.ruined_circle_seat_is_revealed(member_assignment.member_id, member_assignment.circle_id)
+      and (${requestedCircleId ?? null}::uuid is null or member_assignment.circle_id = ${requestedCircleId ?? null}::uuid)
       and member_assignment.ended_at is null
       and member_assignment.assigned_at <= statement_timestamp()
-    order by member_assignment.assigned_at desc
+    order by (member_assignment.assignment_kind = 'primary') desc, circle.name, circle.id
     limit 1
   `;
   return googleCommunicationUrlFromMetadata("chat", rows[0]?.metadata);
@@ -2070,26 +2075,18 @@ export async function getMemberExperienceMeetingDestination(
   const googleLivemode = googleCommunicationLivemode();
   const rows = await sql<Array<{ metadata: unknown }>>`
     with membership_scope as (
-      select
-        active_circle.id as circle_id,
-        block_assignment.block_id,
-        lifecycle.current_progression_level_slug
+      select lifecycle.current_progression_level_slug,
+        array_remove(array_agg(distinct active_circle.id), null) as circle_ids,
+        array_remove(array_agg(distinct block_assignment.block_id), null) as block_ids
       from member_lifecycle lifecycle
-      left join circle_member_assignments member_assignment
-        on member_assignment.member_id = lifecycle.member_id
-        and private.ruined_member_circle_is_revealed(lifecycle.member_id)
-        and member_assignment.ended_at is null
-        and member_assignment.assigned_at <= statement_timestamp()
-      left join circles active_circle
-        on active_circle.id = member_assignment.circle_id
-        and active_circle.status = 'active'
-        and active_circle.activated_at <= statement_timestamp()
-        and (active_circle.ends_at is null or active_circle.ends_at >= statement_timestamp())
-      left join block_circle_assignments block_assignment
-        on block_assignment.circle_id = active_circle.id
+      left join circle_member_assignments seat on seat.member_id = lifecycle.member_id
+        and seat.ended_at is null and seat.assigned_at <= statement_timestamp()
+      left join circles active_circle on active_circle.id = seat.circle_id
+        and private.ruined_circle_seat_is_revealed(lifecycle.member_id, seat.circle_id)
+      left join block_circle_assignments block_assignment on block_assignment.circle_id = active_circle.id
         and block_assignment.ended_at is null
       where lifecycle.member_id = ${identity.memberId}::uuid
-      limit 1
+      group by lifecycle.member_id, lifecycle.current_progression_level_slug
     )
     select link.metadata
     from experiences experience
@@ -2105,7 +2102,7 @@ export async function getMemberExperienceMeetingDestination(
     cross join membership_scope scope
     where experience.id = ${experienceId}::uuid
       and experience.status in ('published', 'completed')
-      and (${fullExperienceAccess} or (experience.visibility = 'circle' and experience.circle_id = scope.circle_id)
+      and (${fullExperienceAccess} or (experience.visibility = 'circle' and experience.circle_id = any(scope.circle_ids))
         or experience.id = any(${sql.array(invitedExperienceIds)}::uuid[]))
       and (
         experience.registration_mode = 'none'
@@ -2115,8 +2112,8 @@ export async function getMemberExperienceMeetingDestination(
       and (
         experience.id = any(${sql.array(invitedExperienceIds)}::uuid[])
         or experience.visibility in ('public', 'all_members')
-        or (experience.visibility = 'circle' and experience.circle_id = scope.circle_id)
-        or (experience.visibility = 'block' and experience.block_id = scope.block_id)
+        or (experience.visibility = 'circle' and experience.circle_id = any(scope.circle_ids))
+        or (experience.visibility = 'block' and experience.block_id = any(scope.block_ids))
         or (
           experience.visibility = 'progression'
           and experience.progression_level_slug = scope.current_progression_level_slug
@@ -2151,26 +2148,18 @@ export async function getMemberExperiences(
   const googleLivemode = googleCommunicationLivemode();
   const rows = await sql<Array<ExperienceRow>>`
     with membership_scope as (
-      select
-        active_circle.id as circle_id,
-        block_assignment.block_id,
-        lifecycle.current_progression_level_slug
+      select lifecycle.current_progression_level_slug,
+        array_remove(array_agg(distinct active_circle.id), null) as circle_ids,
+        array_remove(array_agg(distinct block_assignment.block_id), null) as block_ids
       from member_lifecycle lifecycle
-      left join circle_member_assignments member_assignment
-        on member_assignment.member_id = lifecycle.member_id
-        and private.ruined_member_circle_is_revealed(lifecycle.member_id)
-        and member_assignment.ended_at is null
-        and member_assignment.assigned_at <= statement_timestamp()
-      left join circles active_circle
-        on active_circle.id = member_assignment.circle_id
-        and active_circle.status = 'active'
-        and active_circle.activated_at <= statement_timestamp()
-        and (active_circle.ends_at is null or active_circle.ends_at >= statement_timestamp())
-      left join block_circle_assignments block_assignment
-        on block_assignment.circle_id = active_circle.id
+      left join circle_member_assignments seat on seat.member_id = lifecycle.member_id
+        and seat.ended_at is null and seat.assigned_at <= statement_timestamp()
+      left join circles active_circle on active_circle.id = seat.circle_id
+        and private.ruined_circle_seat_is_revealed(lifecycle.member_id, seat.circle_id)
+      left join block_circle_assignments block_assignment on block_assignment.circle_id = active_circle.id
         and block_assignment.ended_at is null
       where lifecycle.member_id = ${identity.memberId}::uuid
-      limit 1
+      group by lifecycle.member_id, lifecycle.current_progression_level_slug
     )
     select
       experience.id,
@@ -2190,8 +2179,8 @@ export async function getMemberExperiences(
       meet_link.metadata as meeting_link_metadata,
       registration.status as registration_status,
       case experience.visibility
-        when 'circle' then case when experience.circle_id = scope.circle_id then 'Your Circle' else 'Circle call' end
-        when 'block' then case when experience.block_id = scope.block_id then 'Your Block' else 'Block call' end
+        when 'circle' then case when experience.circle_id = any(scope.circle_ids) then 'Your Circle' else 'Circle call' end
+        when 'block' then case when experience.block_id = any(scope.block_ids) then 'Your Block' else 'Block call' end
         when 'progression' then 'Selected members'
         when 'public' then 'Ruined community'
         when 'invite_only' then 'Invited members'
@@ -2209,13 +2198,13 @@ export async function getMemberExperiences(
       and meet_link.livemode = ${googleLivemode}
     cross join membership_scope scope
     where experience.status in ('published', 'completed')
-      and (${fullExperienceAccess} or (experience.visibility = 'circle' and experience.circle_id = scope.circle_id)
+      and (${fullExperienceAccess} or (experience.visibility = 'circle' and experience.circle_id = any(scope.circle_ids))
         or experience.id = any(${sql.array(invitedExperienceIds)}::uuid[]))
       and (
         experience.id = any(${sql.array(invitedExperienceIds)}::uuid[])
         or experience.visibility in ('public', 'all_members')
-        or (experience.visibility = 'circle' and experience.circle_id = scope.circle_id)
-        or (experience.visibility = 'block' and experience.block_id = scope.block_id)
+        or (experience.visibility = 'circle' and experience.circle_id = any(scope.circle_ids))
+        or (experience.visibility = 'block' and experience.block_id = any(scope.block_ids))
         or (
           experience.visibility = 'progression'
           and experience.progression_level_slug = scope.current_progression_level_slug
@@ -2288,26 +2277,18 @@ export async function setMemberExperienceRegistration(
       }>
     >`
       with membership_scope as (
-        select
-          active_circle.id as circle_id,
-          block_assignment.block_id,
-          lifecycle.current_progression_level_slug
+        select lifecycle.current_progression_level_slug,
+          array_remove(array_agg(distinct active_circle.id), null) as circle_ids,
+          array_remove(array_agg(distinct block_assignment.block_id), null) as block_ids
         from member_lifecycle lifecycle
-        left join circle_member_assignments member_assignment
-          on member_assignment.member_id = lifecycle.member_id
-          and private.ruined_member_circle_is_revealed(lifecycle.member_id)
-          and member_assignment.ended_at is null
-          and member_assignment.assigned_at <= statement_timestamp()
-        left join circles active_circle
-          on active_circle.id = member_assignment.circle_id
-          and active_circle.status = 'active'
-          and active_circle.activated_at <= statement_timestamp()
-          and (active_circle.ends_at is null or active_circle.ends_at >= statement_timestamp())
-        left join block_circle_assignments block_assignment
-          on block_assignment.circle_id = active_circle.id
+        left join circle_member_assignments seat on seat.member_id = lifecycle.member_id
+          and seat.ended_at is null and seat.assigned_at <= statement_timestamp()
+        left join circles active_circle on active_circle.id = seat.circle_id
+          and private.ruined_circle_seat_is_revealed(lifecycle.member_id, seat.circle_id)
+        left join block_circle_assignments block_assignment on block_assignment.circle_id = active_circle.id
           and block_assignment.ended_at is null
         where lifecycle.member_id = ${identity.memberId}::uuid
-        limit 1
+        group by lifecycle.member_id, lifecycle.current_progression_level_slug
       )
       select
         experience.visibility,
@@ -2324,11 +2305,11 @@ export async function setMemberExperienceRegistration(
       cross join membership_scope scope
       where experience.id = ${experienceId}::uuid
         and experience.status = 'published'
-        and (${fullExperienceAccess} or (experience.visibility = 'circle' and experience.circle_id = scope.circle_id))
+        and (${fullExperienceAccess} or (experience.visibility = 'circle' and experience.circle_id = any(scope.circle_ids)))
         and (
           experience.visibility in ('public', 'all_members')
-          or (experience.visibility = 'circle' and experience.circle_id = scope.circle_id)
-          or (experience.visibility = 'block' and experience.block_id = scope.block_id)
+          or (experience.visibility = 'circle' and experience.circle_id = any(scope.circle_ids))
+          or (experience.visibility = 'block' and experience.block_id = any(scope.block_ids))
           or (
             experience.visibility = 'progression'
             and experience.progression_level_slug = scope.current_progression_level_slug
@@ -2710,13 +2691,13 @@ export async function getMemberLearning(
   const rows = await sql<Array<LearningRow>>`
     with membership_scope as (
       select
-        active_circle.id as circle_id,
-        block_assignment.block_id,
+        array_remove(array_agg(distinct active_circle.id), null) as circle_ids,
+        array_remove(array_agg(distinct block_assignment.block_id), null) as block_ids,
         lifecycle.current_progression_level_slug
       from member_lifecycle lifecycle
       left join circle_member_assignments member_assignment
         on member_assignment.member_id = lifecycle.member_id
-        and private.ruined_member_circle_is_revealed(lifecycle.member_id)
+        and private.ruined_circle_seat_is_revealed(lifecycle.member_id, member_assignment.circle_id)
         and member_assignment.ended_at is null
         and member_assignment.assigned_at <= statement_timestamp()
       left join circles active_circle
@@ -2728,7 +2709,7 @@ export async function getMemberLearning(
         on block_assignment.circle_id = active_circle.id
         and block_assignment.ended_at is null
       where lifecycle.member_id = ${identity.memberId}::uuid
-      limit 1
+      group by lifecycle.current_progression_level_slug
     )
     select
       resource.id,
@@ -2758,8 +2739,8 @@ export async function getMemberLearning(
         where target.learning_resource_id = resource.id
           and (
             target.audience_type = 'all_members'
-            or (target.audience_type = 'circle' and target.circle_id = scope.circle_id)
-            or (target.audience_type = 'block' and target.block_id = scope.block_id)
+            or (target.audience_type = 'circle' and target.circle_id = any(scope.circle_ids))
+            or (target.audience_type = 'block' and target.block_id = any(scope.block_ids))
             or (
               target.audience_type = 'progression'
               and target.progression_level_slug = scope.current_progression_level_slug
@@ -2841,13 +2822,13 @@ export async function getMemberLearningResource(
   >`
     with membership_scope as (
       select
-        active_circle.id as circle_id,
-        block_assignment.block_id,
+        array_remove(array_agg(distinct active_circle.id), null) as circle_ids,
+        array_remove(array_agg(distinct block_assignment.block_id), null) as block_ids,
         lifecycle.current_progression_level_slug
       from member_lifecycle lifecycle
       left join circle_member_assignments member_assignment
         on member_assignment.member_id = lifecycle.member_id
-        and private.ruined_member_circle_is_revealed(lifecycle.member_id)
+        and private.ruined_circle_seat_is_revealed(lifecycle.member_id, member_assignment.circle_id)
         and member_assignment.ended_at is null
         and member_assignment.assigned_at <= statement_timestamp()
       left join circles active_circle
@@ -2859,7 +2840,7 @@ export async function getMemberLearningResource(
         on block_assignment.circle_id = active_circle.id
         and block_assignment.ended_at is null
       where lifecycle.member_id = ${identity.memberId}::uuid
-      limit 1
+      group by lifecycle.current_progression_level_slug
     )
     select
       resource.title,
@@ -2889,8 +2870,8 @@ export async function getMemberLearningResource(
         where target.learning_resource_id = resource.id
           and (
             target.audience_type = 'all_members'
-            or (target.audience_type = 'circle' and target.circle_id = scope.circle_id)
-            or (target.audience_type = 'block' and target.block_id = scope.block_id)
+            or (target.audience_type = 'circle' and target.circle_id = any(scope.circle_ids))
+            or (target.audience_type = 'block' and target.block_id = any(scope.block_ids))
             or (
               target.audience_type = 'progression'
               and target.progression_level_slug = scope.current_progression_level_slug
@@ -2901,7 +2882,7 @@ export async function getMemberLearningResource(
         from circle_resources assigned_resource
         join learning_resource_versions assigned_version
           on assigned_version.id = assigned_resource.learning_resource_version_id
-        where assigned_resource.circle_id = scope.circle_id
+        where assigned_resource.circle_id = any(scope.circle_ids)
           and assigned_resource.ended_at is null
           and assigned_version.learning_resource_id = resource.id
       )))
@@ -3882,20 +3863,20 @@ export async function getMemberUpdates(
         )
     ), membership_scope as (
       select
-        member_assignment.circle_id,
-        block_assignment.block_id,
+        array_remove(array_agg(distinct member_assignment.circle_id), null) as circle_ids,
+        array_remove(array_agg(distinct block_assignment.block_id), null) as block_ids,
         lifecycle.current_progression_level_slug
       from member_lifecycle lifecycle
       join eligible_member owner on owner.id = lifecycle.member_id
       left join circle_member_assignments member_assignment
         on member_assignment.member_id = lifecycle.member_id
-        and private.ruined_member_circle_is_revealed(lifecycle.member_id)
+        and private.ruined_circle_seat_is_revealed(lifecycle.member_id, member_assignment.circle_id)
         and member_assignment.ended_at is null
       left join block_circle_assignments block_assignment
         on block_assignment.circle_id = member_assignment.circle_id
         and block_assignment.ended_at is null
       where lifecycle.member_id = ${identity.memberId}::uuid
-      limit 1
+      group by lifecycle.current_progression_level_slug
     ), update_rows as (
       select
         notification.id::text as id,
@@ -3908,16 +3889,21 @@ export async function getMemberUpdates(
         notification.read_at
       from member_notifications notification
       join eligible_member owner on owner.id = notification.member_id
+      cross join membership_scope scope
       left join operator_notification_dispatches dispatch on dispatch.id = notification.operator_dispatch_id
       where notification.member_id = ${identity.memberId}::uuid
         and notification.person_id = ${identity.personId}::uuid
         and notification.channel = 'in_app'
         and (notification.notification_type <> 'circle' or ${memberCircleIsRevealed(identity)})
-        and (${memberCircleIsRevealed(identity)} or dispatch.target_type is null or dispatch.target_type not in ('circle', 'block'))
-        and (${memberCircleIsRevealed(identity)} or notification.announcement_id is null or exists (
-          select 1 from member_announcement_targets target
-          where target.announcement_id = notification.announcement_id
-            and target.target_type not in ('circle', 'block')
+        and (dispatch.target_type is null or dispatch.target_type not in ('circle','block')
+          or (dispatch.target_type='circle' and dispatch.target_id=any(scope.circle_ids))
+          or (dispatch.target_type='block' and dispatch.target_id=any(scope.block_ids)))
+        and (notification.announcement_id is null or exists (
+          select 1 from member_announcement_targets target where target.announcement_id = notification.announcement_id
+            and (target.target_type='all_active_members' or (target.target_type='member' and target.member_id = ${identity.memberId}::uuid)
+              or (target.target_type='circle' and target.circle_id=any(scope.circle_ids))
+              or (target.target_type='block' and target.block_id=any(scope.block_ids))
+              or (target.target_type='progression' and target.progression_level_slug=scope.current_progression_level_slug))
         ))
         and notification.status = 'delivered'
         and notification.scheduled_for <= statement_timestamp()
@@ -3950,8 +3936,8 @@ export async function getMemberUpdates(
             and (
               target.target_type = 'all_active_members'
               or (target.target_type = 'member' and target.member_id = ${identity.memberId}::uuid)
-              or (target.target_type = 'circle' and target.circle_id = scope.circle_id)
-              or (target.target_type = 'block' and target.block_id = scope.block_id)
+              or (target.target_type = 'circle' and target.circle_id = any(scope.circle_ids))
+              or (target.target_type = 'block' and target.block_id = any(scope.block_ids))
               or (
                 target.target_type = 'progression'
                 and target.progression_level_slug = scope.current_progression_level_slug

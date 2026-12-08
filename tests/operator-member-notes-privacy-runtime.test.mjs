@@ -68,11 +68,11 @@ async function fixture(t) {
     throw new Error(`Unexpected repository dependency ${name}`);
   }, mod, mod.exports);
   const rows = async (query, values = []) => (await db.query(query, values)).rows;
-  return { db, rows, repository: mod.exports, statements };
+  return { db, rows, repository: mod.exports, statements, base };
 }
 
 test("private member notes execute administrator authorization, durable storage, and body-free audit", async (t) => {
-  const { db, repository, rows, statements } = await fixture(t);
+  const { db, repository, rows, statements, base } = await fixture(t);
   const input = { actorAuthUserId: ids.admin, memberId: ids.target, category: "support", body: privateBody };
   const forbidden = (error) => error instanceof repository.OpsOperatingRepositoryError && error.code === "forbidden";
   let saved;
@@ -131,6 +131,19 @@ test("private member notes execute administrator authorization, durable storage,
     await db.query("update platform_users set status='active' where auth_user_id=$1", [ids.admin]);
     assert.equal((await rows("select * from operator_member_notes")).length, 1);
     assert.equal((await rows("select * from operator_audit_events")).length, 1);
+  });
+
+  await t.test("record progress recognizes live-cohort graduation without fabricating enrollment dates or unit work", async () => {
+    base.foundations_state = "completed";
+    const graduate = await repository.getOpsMemberOperatingRecord(ids.admin, ids.target);
+    assert.equal(graduate.journey.foundations.state, "completed");
+    assert.equal(graduate.journey.foundations.progressPercent, 100);
+    assert.equal(graduate.journey.foundations.completedAt, null, "no synthetic enrollment completion date");
+    assert.deepEqual(graduate.journey.foundations.stages, [], "no fabricated coursework");
+    base.foundations_state = "not_started";
+    const pending = await repository.getOpsMemberOperatingRecord(ids.admin, ids.target);
+    assert.equal(pending.journey.foundations.state, "not_started");
+    assert.equal(pending.journey.foundations.progressPercent, 0);
   });
 
   await t.test("deleted members reject new notes without changing durable content or audit", async () => {

@@ -66,6 +66,13 @@ test("member Calendar and Meet consume standing invitations without creating mem
     create table member_lifecycle(member_id uuid primary key,current_progression_level_slug text);
     create table circles(id uuid primary key,status text,activated_at timestamptz,ends_at timestamptz);
     create table circle_member_assignments(member_id uuid,circle_id uuid,ended_at timestamptz,assigned_at timestamptz);
+    create function private.ruined_circle_seat_is_revealed(target_member uuid,target_circle uuid)
+      returns boolean language sql as $$select exists(
+        select 1 from circle_member_assignments seat join circles circle on circle.id=seat.circle_id
+        where seat.member_id=target_member and seat.circle_id=target_circle and seat.ended_at is null
+          and seat.assigned_at<=statement_timestamp() and circle.status='active'
+          and circle.activated_at<=statement_timestamp() and (circle.ends_at is null or circle.ends_at>=statement_timestamp())
+      )$$;
     create table block_circle_assignments(circle_id uuid,block_id uuid,ended_at timestamptz);
     create table experiences(id uuid primary key,slug text,kind text,title text,summary text,starts_at timestamptz,ends_at timestamptz,timezone text,location_label text,registration_mode text,registration_opens_at timestamptz,registration_closes_at timestamptz,external_registration_url text,visibility text,status text,circle_id uuid,block_id uuid,progression_level_slug text);
     create table experience_registrations(experience_id uuid,person_id uuid,status text);

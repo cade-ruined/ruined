@@ -32,7 +32,7 @@ async function markExperienceRowsPending(
  */
 export async function markCalendarAudiencesPendingForCircle(
   tx: postgres.TransactionSql,
-  input: CalendarAudienceInvalidationInput & { circleId: string },
+  input: CalendarAudienceInvalidationInput & { circleId: string; additionalSeatOnly?: boolean },
 ): Promise<void> {
   const rows = await tx<Array<{ experience_id: string }>>`
     select distinct experience.id as experience_id
@@ -43,7 +43,7 @@ export async function markCalendarAudiencesPendingForCircle(
      and calendar_link.status <> 'cancelled'
     where experience.status = 'published'
       and (
-        ${input.circleId === FOUNDERS_CIRCLE_ID}
+        ${input.circleId === FOUNDERS_CIRCLE_ID && !input.additionalSeatOnly}
         or
         (
           experience.visibility = 'circle'
@@ -123,6 +123,7 @@ export async function markCalendarAudiencesPendingForMember(
           select 1 from circle_member_assignments founder_assignment
           where founder_assignment.member_id = member.id
             and founder_assignment.circle_id = ${FOUNDERS_CIRCLE_ID}::uuid
+            and coalesce(to_jsonb(founder_assignment)->>'assignment_kind','primary')='primary'
         )
         or (
           experience.visibility = 'circle'

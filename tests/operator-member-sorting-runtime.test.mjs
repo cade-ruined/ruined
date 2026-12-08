@@ -84,6 +84,12 @@ test("selectors submit immediately while keeping query, filter, sort and archive
   assert.equal(tree.props.method, "get");
   const fields = nodes(tree).filter(node => node.props?.name);
   assert.deepEqual(fields.map(node => [node.props.name, node.props.defaultValue]), [["q", "Taelor"], ["filter", "attention"], ["sort", "status"], ["archive", "archived"]]);
+  const filterOptions = nodes(fields.find(field => field.props.name === "filter")).filter(node => node.type === "option");
+  assert.deepEqual(filterOptions.filter(node => node.props.value.startsWith("foundations")).map(node => [node.props.value, node.props.children]), [
+    ["foundations_not_started", "Foundations · Not started"],
+    ["foundations", "Foundations · In progress"],
+    ["foundations_completed", "Foundations · Completed"],
+  ]);
   let submissions = 0;
   for (const field of fields.filter(node => node.type === "select")) field.props.onChange({ currentTarget: { form: { requestSubmit() { submissions++; } } } });
   assert.equal(submissions, 3);

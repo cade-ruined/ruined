@@ -115,6 +115,36 @@ test("member search uses saved names, visible statuses and complete results with
     assert.equal(second.page, 1);
     assert.deepEqual(second.members, first.members);
   });
+  await t.test("live-cohort graduates display complete without invented digital enrollments and Foundations filters agree", async () => {
+    const program = "44444444-4444-4444-8444-444444444444";
+    const version = "55555555-5555-4555-8555-555555555555";
+    await db.query("insert into foundation_programs values($1,'ruined-foundations')", [program]);
+    await db.query("insert into foundation_versions values($1,$2)", [version, program]);
+    await db.query("update member_lifecycle set foundations_state='completed' where member_id in ($1,$2)", [id(1), id(2)]);
+    await db.query("update member_lifecycle set foundations_state='not_started' where member_id=$1", [id(4)]);
+    await db.query("insert into foundation_enrollments values($1,$3,12,now()),($2,$3,42.5,now())", [id(2), id(3), version]);
+
+    const all = await search("example.test");
+    const graduate = all.members.find(member => member.memberId === id(1));
+    assert.equal(graduate.foundationsState, "completed");
+    assert.equal(graduate.foundationsProgress, 100, "an attested graduation needs no synthetic digital work");
+    assert.equal(all.members.find(member => member.memberId === id(2)).foundationsProgress, 100, "canonical completion wins over stale enrollment percentage");
+    assert.equal(all.members.find(member => member.memberId === id(3)).foundationsProgress, 42.5, "unfinished digital work keeps its real percentage");
+    assert.equal(all.members.find(member => member.memberId === id(4)).foundationsProgress, 0, "no graduation or digital evidence is not invented");
+    const completed = await search("example.test", { filter: "foundations_completed" });
+    const started = await search("example.test", { filter: "foundations" });
+    const notStarted = await search("example.test", { filter: "foundations_not_started" });
+    assert.deepEqual(completed.members.map(member => member.memberId).sort(), [id(1), id(2)]);
+    assert.equal(started.totalResults, 27);
+    assert.ok(started.members.every(member => member.foundationsState === "in_progress"));
+    assert.deepEqual(notStarted.members.map(member => member.memberId), [id(4)]);
+    assert.equal(completed.totalResults + started.totalResults + notStarted.totalResults, all.totalResults);
+    assert.equal((await search("tae", { filter: "foundations_completed" })).totalResults, 1, "search and completion filtering compose");
+    assert.equal((await search("", { filter: "foundations_completed" }, guide)).totalResults, 0, "completion filtering never bypasses Circle scope");
+    const dashboard = await repository.getOperatorDashboard(admin);
+    assert.equal(dashboard.dashboard.members.find(member => member.memberId === id(1)).foundationsProgress, 100);
+    assert.equal((await db.query("select count(*)::int as count from foundation_enrollments where member_id=$1", [id(1)])).rows[0].count, 0);
+  });
   await t.test("archive filter preserves records and only administrators can browse them", async () => {
     await db.query("insert into member_directory_archives values($1,now())", [id(1)]);
     assert.equal((await search("tae")).totalResults, 0);

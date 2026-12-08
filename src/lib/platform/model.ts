@@ -160,14 +160,32 @@ const PREVIEW_OPERATOR_MEMBERS: OperatorMemberSummary[] = [
     nextAction: "Review Artifact proof",
     programState: "active",
   },
+  {
+    accountState: "active",
+    administrativeOnboardingState: "completed",
+    artifactState: "collecting",
+    billingState: "active",
+    blockName: null,
+    blockStatus: null,
+    circleName: null,
+    circleStatus: null,
+    email: "member05@ruined.local",
+    foundationsProgress: 75,
+    foundationsState: "in_progress",
+    memberId: "preview-05",
+    membershipState: "active",
+    name: "Member 05",
+    nextAction: "Choose a Circle",
+    programState: "onboarding",
+  },
 ];
 
 export const PREVIEW_OPERATOR_DASHBOARD: OperatorDashboardSnapshot = {
-  activeMembers: 2,
+  activeMembers: 3,
   attentionRequired: 1,
   members: PREVIEW_OPERATOR_MEMBERS,
   totalMembers: PREVIEW_OPERATOR_MEMBERS.length,
-  unassignedMembers: 1,
+  unassignedMembers: 2,
 };
 
 export function nextMemberAction({

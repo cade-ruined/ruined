@@ -31,6 +31,7 @@ async function fixture(t, status = "active") {
   await db.exec(`
     create table platform_users (auth_user_id uuid primary key, status text);
     create table platform_role_grants (auth_user_id uuid, role_slug text, revoked_at timestamptz);
+    create table operator_audit_events(actor_auth_user_id uuid, action text,subject_type text,subject_id text,reason text,before_snapshot jsonb,after_snapshot jsonb,metadata jsonb,dedupe_key text);
     create table ruined_members (id uuid primary key);
     create table circles (id uuid primary key, status text, ends_at timestamptz, updated_at timestamptz default now());
     create table circle_member_assignments (
@@ -54,6 +55,7 @@ async function fixture(t, status = "active") {
       statements.push(query.replace(/\s+/g, " ").trim());
       return (await engine.query(query, values)).rows;
     };
+    sql.json = value => JSON.stringify(value);
     sql.begin = (callback) => engine.transaction((tx) => callback(wrap(tx)));
     return sql;
   }
@@ -70,7 +72,7 @@ async function fixture(t, status = "active") {
     assignments: (await db.query("select * from circle_member_assignments order by id")).rows,
     circles: (await db.query("select * from circles order by id")).rows,
   });
-  const end = (overrides = {}) => repository.endMemberCircleAssignment({ actorAuthUserId: admin, memberId: member, ...overrides });
+  const end = (overrides = {}) => repository.endMemberCircleAssignment({ actorAuthUserId: admin, memberId: member, lastSeatChoice: status === "forming" ? "vacant" : "archive", ...overrides });
   return { db, repository, end, invalidations, snapshot, statements };
 }
 
@@ -165,4 +167,14 @@ test("Circle departure serializes with service and coverage before taking accoun
   const circleLock=f.statements.findIndex(sql=>/from circles.*for update/.test(sql));
   const departure=f.statements.findIndex(sql=>/^update circle_member_assignments/.test(sql));
   assert.ok(administrator>0 && memberLock>administrator && circleLock>memberLock && departure>circleLock);
+});
+
+test("an active Circle needs a last-seat decision and can stay vacant with its history", async t => {
+  const f = await fixture(t);
+  const before = await f.snapshot();
+  await assert.rejects(f.end({circleId:circleB,lastSeatChoice:undefined}),error => error.code === "conflict");
+  assert.deepEqual(await f.snapshot(),before);
+  const result = await f.end({circleId:circleB,lastSeatChoice:"vacant"});
+  assert.equal(result.circleStatus,"vacant");
+  assert.equal((await f.snapshot()).assignments.length,before.assignments.length);
 });

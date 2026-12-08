@@ -122,7 +122,9 @@ test("an active unpaid Administrator can begin and persist Foundations progress 
   assert.equal((await f.db.query("select billing_state from member_lifecycle")).rows[0].billing_state, "pending");
   await assert.rejects(() => f.repository.completeMemberFoundations(f.viewer), f.repository.FoundationSequenceError);
   await f.repository.recordMemberFoundationProgress(f.viewer, "culture");
-  await assert.rejects(() => f.repository.completeMemberFoundations(f.viewer), f.repository.CircleRequiredForFoundationCompletionError);
+  const saved=await f.repository.completeMemberFoundations(f.viewer);
+  assert.equal(saved.completedUnits,saved.totalUnits);
+  assert.equal(saved.status,"in_progress");
 });
 
 test("paid non-administrators cannot start Foundations early or claim administrator access", async t => {

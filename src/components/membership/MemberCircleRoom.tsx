@@ -11,6 +11,7 @@ export default function MemberCircleRoom({ circle }: { circle: MemberCircleSnaps
     .filter((meeting) => new Date(meeting.endsAt ?? meeting.startsAt).getTime() >= Date.now())
     .sort((a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime());
   const visibleMembers = circle.members;
+  const circleQuery = circle.availableCircles && circle.availableCircles.length > 1 && circle.circle ? `?circleId=${circle.circle.id}` : "";
 
   return (
     <main className="member-journey-page member-circle-page member-profile-dossier mx-auto max-w-[82rem] pb-20 pt-2 sm:pb-24 sm:pt-4" data-member-circle-room>
@@ -39,6 +40,17 @@ export default function MemberCircleRoom({ circle }: { circle: MemberCircleSnaps
         </section>
       ) : (
         <>
+          {circle.availableCircles && circle.availableCircles.length > 1 ? (
+            <nav aria-label="Your Circles" className="mb-5 flex flex-wrap gap-3">
+              {circle.availableCircles.map(room => (
+                <Link key={room.id} href={`/my/circle?circleId=${room.id}`}
+                  aria-current={room.id === circle.circle?.id ? "page" : undefined}
+                  className={`${actions.action} ${room.id === circle.circle?.id ? actions.primary : actions.secondary}`}>
+                  {room.name}
+                </Link>
+              ))}
+            </nav>
+          ) : null}
           <header className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <p className="[font-family:var(--font-cadehandy2)] text-[1.55rem] leading-none text-[var(--member-red)] sm:text-[1.8rem]">
@@ -58,7 +70,7 @@ export default function MemberCircleRoom({ circle }: { circle: MemberCircleSnaps
                 <Link
                   className="ui-heading mt-1.5 inline-block text-lg font-black uppercase leading-[0.9] tracking-[-0.03em] text-[var(--member-muted)] transition-colors hover:text-[var(--member-red)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-[var(--color-poster)] sm:text-xl"
                   data-circle-shaper-profile-link
-                  href={circle.shaper.publicProfileHref ?? `/my/circle/people/${encodeURIComponent(circle.shaper.id)}`}
+                  href={circle.shaper.publicProfileHref ?? `/my/circle/people/${encodeURIComponent(circle.shaper.id)}${circleQuery}`}
                 >
                   {circle.shaper.displayName}
                 </Link>
@@ -74,7 +86,7 @@ export default function MemberCircleRoom({ circle }: { circle: MemberCircleSnaps
 
           <section aria-labelledby="circle-members-title" className="mt-5 sm:mt-7">
             <h2 className="sr-only" id="circle-members-title">People in {circle.circle.name}</h2>
-            <CircleMemberCluster members={visibleMembers} />
+            <CircleMemberCluster members={visibleMembers} circleQuery={circleQuery} />
           </section>
 
           <CircleRoomCommunication

@@ -77,7 +77,7 @@ export default async function OperationsOperatorsPage({ searchParams }: {
   const memberPage = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   if (memberId !== undefined && (
     typeof memberId !== "string"
-    || !(preview ? /^preview-0[1-4]$/ : /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i).test(memberId)
+    || !(preview ? /^preview-0[1-5]$/ : /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i).test(memberId)
   )) notFound();
   let selectedMember: OperatorAccessSelectedMember | null = null;
   let memberRecord = preview && memberId ? getPreviewOpsMemberRecord(memberId) : null;

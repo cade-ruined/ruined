@@ -15,7 +15,7 @@ function unavailable(message: string, status: number) {
   return NextResponse.json({ error: message }, { status, headers: NO_STORE_HEADERS });
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   if (getPlatformConfiguration().mode !== "connected") {
     return unavailable("Circle Chat is not connected.", 503);
   }
@@ -25,7 +25,7 @@ export async function GET() {
   }
 
   try {
-    const destination = await getMemberCircleChatDestination(viewer.authUserId);
+    const destination = await getMemberCircleChatDestination(viewer.authUserId, request ? new URL(request.url).searchParams.get("circleId") ?? undefined : undefined);
     if (!destination) {
       return unavailable("Circle Chat is not available for this Circle.", 404);
     }

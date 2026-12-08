@@ -14,7 +14,6 @@ import { getApplicationDatabase } from "@/lib/database/server";
 import { FoundationsNotLaunchedError, isFoundationsLaunched, requireFoundationsAvailableToMember } from "@/lib/foundations/availability";
 import { deriveMemberAccessPolicy, memberCan } from "@/lib/membership/access-policy";
 import { getMemberIdentity } from "@/lib/membership/repository";
-import { markCalendarAudiencesPendingForMember } from "@/lib/platform/calendar-audience-invalidation";
 
 type FoundationTransaction = postgres.TransactionSql;
 
@@ -79,13 +78,6 @@ export class FoundationUnavailableError extends Error {
   constructor(message = "A published Foundations version is not available yet.") {
     super(message);
     this.name = "FoundationUnavailableError";
-  }
-}
-
-export class CircleRequiredForFoundationCompletionError extends Error {
-  constructor() {
-    super("An active Circle assignment is required before Foundations can be completed.");
-    this.name = "CircleRequiredForFoundationCompletionError";
   }
 }
 
@@ -313,6 +305,7 @@ export async function getMemberFoundationsState(
       from circle_member_assignments assignment
       join circles circle on circle.id = assignment.circle_id
       where assignment.member_id = member.id
+        and coalesce(to_jsonb(assignment)->>'assignment_kind','primary')='primary'
         and assignment.ended_at is null
         and assignment.assigned_at <= statement_timestamp()
         and circle.status = 'active'
@@ -417,7 +410,7 @@ export async function getMemberFoundationsState(
     activeCircleStatus: member.circle_status,
     completedUnits,
     completionAvailable:
-      totalUnits > 0 && completedUnits === totalUnits - 1 && hasActiveCircle,
+      totalUnits > 0 && completedUnits === totalUnits - 1,
     enrollmentId: enrollment?.id ?? null,
     nextMomentId: units.find((unit) => unit.status !== "completed")?.id ?? null,
     progressPercent:
@@ -630,187 +623,54 @@ export async function recordMemberFoundationProgress(
   return state;
 }
 
-export function isCircleCompletionConstraint(error: unknown): boolean {
-  const databaseError = error as { code?: unknown; constraint_name?: unknown; constraint?: unknown };
-  const constraint = databaseError.constraint ?? databaseError.constraint_name;
-  return (
-    databaseError.code === "23514" &&
-    typeof constraint === "string" &&
-    constraint.includes("foundation_completion_requires_circle")
-  );
-}
-
 export async function completeMemberFoundations(
   viewer: PlatformViewer,
 ): Promise<MemberFoundationsState> {
   await requireFoundationsAvailableToMember(viewer.authUserId);
   const sql = getApplicationDatabase();
-  try {
-    await sql.begin(async (tx) => {
-      const member = await lockMemberForFoundations(tx, viewer);
-      const enrollment = await selectedEnrollment(tx, member.memberId);
-      if (!enrollment) throw new FoundationSequenceError("Begin Foundations before completing it.");
-      if (enrollment.status === "completed") return;
+  await sql.begin(async (tx) => {
+    const member = await lockMemberForFoundations(tx, viewer);
+    const enrollment = await selectedEnrollment(tx, member.memberId);
+    if (!enrollment) throw new FoundationSequenceError("Begin Foundations before completing it.");
+    if (enrollment.status === "completed") return;
 
-      const units = await unitRows(tx, enrollment);
-      const finalUnit = units.at(-1);
-      if (!finalUnit || units.length === 0) throw new FoundationUnavailableError();
-      const incompleteBeforeFinal = units.filter(
-        (unit) => unit.position < finalUnit.position && unit.status !== "completed",
-      );
-      if (incompleteBeforeFinal.length > 0) throw new FoundationSequenceError();
+    const units = await unitRows(tx, enrollment);
+    const finalUnit = units.at(-1);
+    if (!finalUnit || units.length === 0) throw new FoundationUnavailableError();
+    const incompleteBeforeFinal = units.filter(
+      (unit) => unit.position < finalUnit.position && unit.status !== "completed",
+    );
+    if (incompleteBeforeFinal.length > 0) throw new FoundationSequenceError();
 
-      const circleRows = await tx<
-        Array<{ assignment_id: string; circle_id: string; circle_name: string }>
-      >`
-        select
-          assignment.id as assignment_id,
-          circle.id as circle_id,
-          circle.name as circle_name
-        from circle_member_assignments assignment
-        join circles circle on circle.id = assignment.circle_id
-        where assignment.member_id = ${member.memberId}::uuid
-          and assignment.ended_at is null
-          and assignment.assigned_at <= statement_timestamp()
-          and circle.status = 'active'
-          and circle.activated_at is not null
-          and circle.activated_at <= statement_timestamp()
-          and (circle.ends_at is null or circle.ends_at >= statement_timestamp())
-        order by assignment.assigned_at desc
-        limit 1
-        for no key update of circle
-      `;
-      const circle = circleRows[0];
-      if (!circle) throw new CircleRequiredForFoundationCompletionError();
-
-      await tx`
-        insert into foundation_unit_progress (
-          enrollment_id,
-          unit_id,
-          foundation_version_id,
-          progress_percent,
-          status,
-          started_at,
-          completed_at,
-          updated_at
-        ) values (
-          ${enrollment.id}::uuid,
-          ${finalUnit.id}::uuid,
-          ${enrollment.foundation_version_id}::uuid,
-          100,
-          'completed',
-          statement_timestamp(),
-          statement_timestamp(),
-          statement_timestamp()
-        )
-        on conflict (enrollment_id, unit_id) do update
-        set
-          progress_percent = 100,
-          status = 'completed',
-          started_at = coalesce(foundation_unit_progress.started_at, statement_timestamp()),
-          completed_at = coalesce(foundation_unit_progress.completed_at, statement_timestamp()),
-          updated_at = statement_timestamp()
-      `;
-      const completedRows = await tx<
-        Array<{ completed_at: Date; completion_circle_assignment_id: string }>
-      >`
-        update foundation_enrollments
-        set
-          progress_percent = 100,
-          status = 'completed',
-          completed_at = coalesce(completed_at, statement_timestamp()),
-          updated_at = statement_timestamp()
-        where id = ${enrollment.id}::uuid
-        returning completed_at, completion_circle_assignment_id
-      `;
-      const completion = completedRows[0];
-      const completionProof = completion?.completion_circle_assignment_id;
-      if (!completion || !completionProof) {
-        throw new CircleRequiredForFoundationCompletionError();
-      }
-
-      await tx`
-        update member_lifecycle
-        set
-          foundations_state = 'completed',
-          program_state = case when program_state = 'onboarding' then 'active' else program_state end,
-          version = version + 1,
-          updated_at = ${completion.completed_at}
-        where member_id = ${member.memberId}::uuid
-      `;
-      await tx`
-        insert into member_state_history (
-          member_id,
-          dimension,
-          previous_state,
-          next_state,
-          reason_code,
-          source,
-          actor_auth_user_id,
-          dedupe_key,
-          occurred_at,
-          metadata
-        ) values (
-          ${member.memberId}::uuid,
-          'foundations',
-          ${member.foundationsState},
-          'completed',
-          'member_completed_foundations_with_circle',
-          'member',
-          ${viewer.authUserId}::uuid,
-          ${`foundation-completed:${enrollment.id}`},
-          ${completion.completed_at},
-          jsonb_build_object(
-            'enrollment_id', ${enrollment.id}::uuid,
-            'circle_id', ${circle.circle_id}::uuid,
-            'circle_assignment_id', ${completionProof}::bigint
-          )
-        )
-        on conflict (dedupe_key) do nothing
-      `;
-      await markCalendarAudiencesPendingForMember(tx, {
-        actorAuthUserId: viewer.authUserId,
-        memberId: member.memberId,
-      });
-      if (member.programState === "onboarding") {
-        await tx`
-          insert into member_state_history (
-            member_id,
-            dimension,
-            previous_state,
-            next_state,
-            reason_code,
-            source,
-            actor_auth_user_id,
-            dedupe_key,
-            occurred_at,
-            metadata
-          ) values (
-            ${member.memberId}::uuid,
-            'program',
-            'onboarding',
-            'active',
-            'foundations_completed_with_circle',
-            'system',
-            ${viewer.authUserId}::uuid,
-            ${`program-activated-after-foundations:${enrollment.id}`},
-            ${completion.completed_at},
-            jsonb_build_object(
-              'enrollment_id', ${enrollment.id}::uuid,
-              'circle_id', ${circle.circle_id}::uuid,
-              'circle_assignment_id', ${completionProof}::bigint
-            )
-          )
-          on conflict (dedupe_key) do nothing
-        `;
-      }
-    });
-  } catch (error) {
-    if (isCircleCompletionConstraint(error)) {
-      throw new CircleRequiredForFoundationCompletionError();
-    }
-    throw error;
-  }
+    await tx`
+      insert into foundation_unit_progress (
+        enrollment_id,
+        unit_id,
+        foundation_version_id,
+        progress_percent,
+        status,
+        started_at,
+        completed_at,
+        updated_at
+      ) values (
+        ${enrollment.id}::uuid,
+        ${finalUnit.id}::uuid,
+        ${enrollment.foundation_version_id}::uuid,
+        100,
+        'completed',
+        statement_timestamp(),
+        statement_timestamp(),
+        statement_timestamp()
+      )
+      on conflict (enrollment_id, unit_id) do update
+      set
+        progress_percent = 100,
+        status = 'completed',
+        started_at = coalesce(foundation_unit_progress.started_at, statement_timestamp()),
+        completed_at = coalesce(foundation_unit_progress.completed_at, statement_timestamp()),
+        updated_at = statement_timestamp()
+    `;
+  });
 
   const state = await getMemberFoundationsState(viewer.authUserId);
   if (!state) throw new FoundationUnavailableError();

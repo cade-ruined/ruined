@@ -126,6 +126,7 @@ async function academyFixture(t) {
     [initialVersion, resourceId, sha, JSON.stringify(metadata), actorId]);
   class OpsOperatingRepositoryError extends Error { constructor(code, message) { super(message); this.code = code; } }
   const repository = await load("src/lib/platform/ops-academy-repository.ts", {
+    "@/lib/platform/ops-academy-model": await load("src/lib/platform/ops-academy-model.ts"),
     "server-only": {}, "node:crypto": { randomUUID }, "@/lib/database/server": { getApplicationDatabase: () => sqlWrapper(db) },
     "@/lib/platform/ops-operating-repository": { OpsOperatingRepositoryError },
   });

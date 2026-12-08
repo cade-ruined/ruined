@@ -189,7 +189,7 @@ async function fixture(t, { sourceStatus = "active", destinationStatus = "formin
   const snapshot = async () => Object.fromEntries(await Promise.all(tables.map(async (table) => [table,
     (await db.query(`select to_jsonb(record)::text as row from ${table} record order by to_jsonb(record)::text`)).rows])));
   const transfer = (overrides = {}) => repository.transferMemberToCircle({ actorAuthUserId: ids.admin, memberId: ids.member,
-    assignmentId: placement, fromCircleId: ids.circleA, toCircleId: ids.circleB, ...overrides });
+    assignmentId: placement, fromCircleId: ids.circleA, toCircleId: ids.circleB, lastSeatChoice: sourceStatus === "forming" ? "vacant" : "archive", ...overrides });
   return { db, failure, placement, queries, repository, snapshot, transfer };
 }
 
@@ -272,7 +272,7 @@ test("exact source and assignment tokens reject old rosters, even after returnin
     assert.deepEqual(await f.snapshot(), before);
   }
   const first = await f.transfer();
-  const second = await f.transfer({ assignmentId: first.id, fromCircleId: ids.circleB, toCircleId: ids.circleA });
+  const second = await f.transfer({ assignmentId: first.id, fromCircleId: ids.circleB, toCircleId: ids.circleA, lastSeatChoice:"archive" });
   assert.notEqual(second.id, f.placement);
   const returned = await f.snapshot();
   await assert.rejects(f.transfer(), (e) => e.code === "conflict");
@@ -647,4 +647,40 @@ test("a Supporter who becomes a member at capacity keeps a single participant se
   await f.transfer();
   assert.equal((await f.db.query("select private.ruined_circle_participant_count($1) as count", [ids.circleB])).rows[0].count, 20);
   assert.equal((await f.db.query("select count(*)::int as count from circle_placement_reviews")).rows[0].count, 0);
+});
+
+test("assignment routes add an administrator to another Circle, preserve Ash-style primary seats and place bulk selections atomically", async t => {
+  const f = await fixture(t, {destinationStatus:"active"});
+  const migration = await source("db/migrations/20261202211000_circle_affiliations_and_retention.sql");
+  for (const declaration of ["create function private.ruined_circle_affiliation_eligible(",
+    "create function private.ruined_guard_circle_assignment_kind()"]) {
+    if (declaration.includes("eligible(")) {
+      await f.db.exec("alter table ruined_members add column if not exists deleted_at timestamptz; alter table circle_member_assignments add column if not exists assignment_kind text not null default 'primary'; drop index one_current_circle; create unique index one_current_circle on circle_member_assignments(member_id) where assignment_kind='primary' and ended_at is null; create unique index one_current_seat on circle_member_assignments(member_id,circle_id) where ended_at is null");
+    }
+    const start = migration.indexOf(declaration), end = migration.indexOf("$$;",start);
+    assert.ok(start>=0 && end>start);
+    await f.db.exec(migration.slice(start,end+3));
+  }
+  await f.db.exec("create trigger circle_assignment_kind_guard before insert or update of assignment_kind on circle_member_assignments for each row execute function private.ruined_guard_circle_assignment_kind(); drop trigger circle_member_assignments_90_queue_work on circle_member_assignments; create trigger circle_member_assignments_90_queue_work after insert on circle_member_assignments for each row when(new.assignment_kind='primary') execute function private.ruined_queue_circle_assignment_work()");
+  await f.db.query("update platform_users set member_id=$2,person_id=$2 where auth_user_id=$1",[ids.admin,ids.member]);
+  await f.db.query("insert into platform_role_grants(auth_user_id,role_slug) values($1,'member')",[ids.admin]);
+  const route = await load("app/api/ops/circle-assignments/route.ts", {
+    "next/server": require("next/server"), "@/lib/auth/request":{isTrustedPlatformOrigin:()=>true},
+    "@/lib/auth/session":{getCurrentPlatformViewer:async()=>({authUserId:ids.admin})},
+    "@/lib/workflows/worker":{processWorkflowBatch:()=>assert.fail("Bulk placement has durable workflow records")},
+    "@/lib/platform/ops-repository":f.repository,
+  });
+  const post = body=>route.POST(new Request("https://example.test/api/ops/circle-assignments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}));
+  const affiliation = {kind:"affiliation",memberId:ids.member,circleId:ids.circleB};
+  assert.equal((await post({...affiliation,memberId:ids.other})).status,409);
+  assert.equal((await post(affiliation)).status,201);
+  assert.equal((await post(affiliation)).status,200);
+  const seats = (await f.db.query("select circle_id,assignment_kind from circle_member_assignments where member_id=$1 and ended_at is null order by circle_id",[ids.member])).rows;
+  assert.deepEqual(seats,[{circle_id:ids.circleA,assignment_kind:"primary"},{circle_id:ids.circleB,assignment_kind:"affiliation"}]);
+  assert.equal((await f.db.query("select count(*)::int as n from domain_events")).rows[0].n,1);
+  const before = await f.snapshot();
+  assert.equal((await post({circleId:ids.circleB,memberIds:[ids.other,ids.missing]})).status,404);
+  assert.deepEqual(await f.snapshot(),before);
+  assert.equal((await post({circleId:ids.circleB,memberIds:[ids.other,ids.other]})).status,201);
+  assert.equal((await post({circleId:ids.circleB,memberIds:[ids.other]})).status,200);
 });

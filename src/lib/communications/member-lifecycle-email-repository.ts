@@ -97,7 +97,8 @@ export async function readLifecycleMembers(tx: TransactionSql, memberId?: string
         where completion.member_id=member.id and completion.state='completed' and completion.completed_at<=statement_timestamp()
           and not exists(select 1 from member_foundation_requirement_completions revocation where revocation.supersedes_completion_id=completion.id and revocation.state='revoked')) as "completedRequirements",
       exists(select 1 from circle_member_assignments assignment join circles circle on circle.id=assignment.circle_id
-        where assignment.member_id=member.id and assignment.ended_at is null and assignment.assigned_at<=statement_timestamp()
+        where assignment.member_id=member.id and coalesce(to_jsonb(assignment)->>'assignment_kind','primary')='primary'
+          and assignment.ended_at is null and assignment.assigned_at<=statement_timestamp()
           and circle.status='active' and circle.activated_at<=statement_timestamp() and (circle.ends_at is null or circle.ends_at>=statement_timestamp())) as "circleAssigned"
     from ruined_members member join people person on person.id=member.person_id
     join member_lifecycle lifecycle on lifecycle.member_id=member.id

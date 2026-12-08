@@ -139,10 +139,10 @@ export async function getCircleRecommendationSnapshot(actor: string, memberId: s
     } : null;
     const [couple] = await tx<Array<{ partner_id: string | null; member_circle_id: string | null; partner_circle_id: string | null; partner_circle_name: string | null }>>`
       select pair.partner_id,
-        (select circle_id from circle_member_assignments where member_id = ${memberId}::uuid and ended_at is null) as member_circle_id,
+        (select circle_id from circle_member_assignments where member_id = ${memberId}::uuid and ended_at is null and coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary')='primary') as member_circle_id,
         partner_assignment.circle_id as partner_circle_id, partner_circle.name as partner_circle_name
       from (select private.ruined_circle_couple_partner(${memberId}::uuid) as partner_id) pair
-      left join circle_member_assignments partner_assignment on partner_assignment.member_id = pair.partner_id and partner_assignment.ended_at is null
+      left join circle_member_assignments partner_assignment on partner_assignment.member_id = pair.partner_id and partner_assignment.ended_at is null and coalesce(to_jsonb(partner_assignment)->>'assignment_kind','primary')='primary'
       left join circles partner_circle on partner_circle.id = partner_assignment.circle_id`;
     const circles = await tx<Array<{ id: string; name: string; capacity: number; active_members: number; incoming_seats: number }>>`
       select circle.id, circle.name, circle.capacity, private.ruined_circle_participant_count(circle.id) as active_members,
@@ -154,7 +154,7 @@ export async function getCircleRecommendationSnapshot(actor: string, memberId: s
             join ruined_members supporter on supporter.person_id = viewer.person_id
             where staff.circle_id = circle.id and staff.role_slug = 'circle_leader' and staff.ended_at is null
               and supporter.id = incoming.member_id)) as incoming_seats
-      from circles circle where circle.status in ('forming', 'active') order by circle.name`;
+      from circles circle where circle.status in ('forming', 'active', 'vacant') order by circle.name`;
     const people = await tx<Array<{ circle_id: string; timezone: string | null; availability: string[] | null }>>`
       select assignment.circle_id, coalesce(preference.timezone, profile.timezone) as timezone, preference.availability
       from circle_member_assignments assignment join ruined_members member on member.id = assignment.member_id
@@ -193,9 +193,9 @@ export async function requestCirclePlacementReview(actor: string, input: { membe
   return getBillingDatabase().begin(async tx => {
     await requireLeadershipResponsibility(tx, actor, "circle_placement");
     await tx`select pg_advisory_xact_lock(hashtext(${input.memberId}), 2)`;
-    const [circle] = await tx`select id from circles where id = ${input.circleId}::uuid and status in ('active','forming') for share`;
+    const [circle] = await tx`select id from circles where id = ${input.circleId}::uuid and status in ('active','forming','vacant') for share`;
     if (!circle) throw new OpsRepositoryError("not_found", "Choose a current Circle.");
-    const [assignment] = await tx<Array<{ id: string; circle_id: string }>>`select id::text, circle_id from circle_member_assignments where member_id = ${input.memberId}::uuid and ended_at is null`;
+    const [assignment] = await tx<Array<{ id: string; circle_id: string }>>`select id::text, circle_id from circle_member_assignments where member_id = ${input.memberId}::uuid and ended_at is null and coalesce(to_jsonb(circle_member_assignments)->>'assignment_kind','primary')='primary'`;
     if (assignment?.circle_id === input.circleId) throw new OpsRepositoryError("conflict", "This member is already in that Circle.");
     const [review] = await tx<Array<{ id: string }>>`insert into circle_placement_reviews(member_id, circle_id, previous_assignment_id, requested_by_auth_user_id, reason)
       values (${input.memberId}::uuid, ${input.circleId}::uuid, ${assignment?.id ?? null}::bigint, ${actor}::uuid, ${input.reason.trim()})

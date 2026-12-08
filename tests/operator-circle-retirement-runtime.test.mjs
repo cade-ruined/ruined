@@ -137,6 +137,7 @@ test("DELETE removes only the confirmed unused forming Circle and records an ato
 
 test("a Circle created through the real operator repository can be deleted while it is still unused", async (t) => {
   const f = await fixture(t);
+  await f.db.exec("create table private.circle_naming_sequence(singleton boolean primary key, next_index integer); insert into private.circle_naming_sequence values(true,13)");
   const created = await f.create("  New Circle  ");
   assert.equal(created.name, "New Circle");
   assert.equal(created.status, "forming");
@@ -354,4 +355,17 @@ test("retirement routes enforce origin/session/JSON/explicit archive/name and ma
     failure = new OpsRepositoryError(code, "Safe message");
     assert.equal((await run("DELETE")).status, status);
   }
+});
+
+test("committed Circle names advance alphabetically, including Z back to A", async t => {
+  const f = await fixture(t);
+  await f.db.exec("create table private.circle_naming_sequence(singleton boolean primary key, next_index integer); insert into private.circle_naming_sequence values(true,1)");
+  await assert.rejects(f.create("Ash Again"),error => error.code==="conflict");
+  await f.create("Basalt");
+  await assert.rejects(f.create("Birch"),error => error.code==="conflict");
+  await f.create("Cinder");
+  await f.db.exec("update private.circle_naming_sequence set next_index=25");
+  await f.create("Zinc");
+  await f.create("Amber");
+  assert.equal((await f.db.query("select next_index from private.circle_naming_sequence")).rows[0].next_index,1);
 });

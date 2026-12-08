@@ -74,6 +74,7 @@ function fixture({ allowed = true, rows = [] } = {}) {
 }
 
 const assignment = {
+  assignment_kind: "primary",
   account_state: "active",
   assigned_at: new Date("2026-09-08T12:00:00.000Z"),
   assignment_id: "9007199254740993",
@@ -95,6 +96,7 @@ test("Circle roster reads authorize active Administrator access in a read-only s
     accountState: "active",
     assignedAt: "2026-09-08T12:00:00.000Z",
     assignmentId: "9007199254740993",
+    assignmentKind: "primary",
     billingState: "active",
     circleId,
     email: "member@example.test",

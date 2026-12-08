@@ -34,7 +34,7 @@ function requestedPage(value: string | undefined): number {
 }
 
 function requestedFilter(value: string | undefined): OperatorMemberDirectoryFilter {
-  if (value === "attention" || value === "foundations" || value === "unassigned") {
+  if (value === "attention" || value === "foundations" || value === "foundations_not_started" || value === "foundations_completed" || value === "unassigned") {
     return value;
   }
   return "all";
@@ -71,7 +71,9 @@ function previewDirectory(
         || member.accountState === "suspended"
         || member.accountState === "closed"
       ))
-      || (filter === "foundations" && member.foundationsState !== "completed")
+      || (filter === "foundations" && member.foundationsState === "in_progress")
+      || (filter === "foundations_not_started" && member.foundationsState === "not_started")
+      || (filter === "foundations_completed" && member.foundationsState === "completed")
       || (filter === "unassigned" && !member.circleName);
     if (!matchesFilter) return false;
     if (!needle) return true;

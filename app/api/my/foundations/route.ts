@@ -4,7 +4,6 @@ import { isTrustedPlatformOrigin } from "@/lib/auth/request";
 import { getCurrentPlatformViewer } from "@/lib/auth/session";
 import { FoundationsNotLaunchedError, requireFoundationsAvailableToMember } from "@/lib/foundations/availability";
 import {
-  CircleRequiredForFoundationCompletionError,
   completeMemberFoundations,
   FoundationAccessError,
   FoundationSequenceError,
@@ -68,15 +67,6 @@ function errorResponse(error: unknown) {
     return NextResponse.json(
       { code: "access_denied", error: error.message },
       { status: 403 },
-    );
-  }
-  if (error instanceof CircleRequiredForFoundationCompletionError) {
-    return NextResponse.json(
-      {
-        code: "circle_required",
-        error: "Your progress is saved. The team needs to approve your Circle before the final reveal.",
-      },
-      { status: 409 },
     );
   }
   if (error instanceof FoundationSequenceError) {

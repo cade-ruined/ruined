@@ -12,9 +12,20 @@ export async function installCircleRevealFunction(db) {
       member_id uuid, circle_id uuid, granted_at timestamptz default now(), revoked_at timestamptz
     );
   `);
-  const migration = await readFile(new URL("../../db/migrations/20261015120000_circle_early_reveal.sql", import.meta.url), "utf8");
-  const start = migration.indexOf("create or replace function private.ruined_member_circle_is_revealed(");
-  const end = migration.indexOf("$$;", start);
-  assert.ok(start >= 0 && end > start, "Missing shipped Circle reveal predicate");
-  await db.exec(migration.slice(start, end + 3));
+  const migration = await readFile(new URL("../../db/migrations/20261202211000_circle_affiliations_and_retention.sql", import.meta.url), "utf8");
+  await db.exec("alter table public.circle_member_assignments add column if not exists assignment_kind text default 'primary'");
+  // Some read-only harnesses omit the identity tables used exclusively by the
+  // secondary-seat branch. Compile those table references at first execution.
+  await db.exec("set check_function_bodies=off");
+  for (const declaration of [
+    "create function private.ruined_circle_affiliation_eligible(",
+    "create function private.ruined_circle_seat_is_revealed(",
+    "create or replace function private.ruined_member_circle_is_revealed(",
+  ]) {
+    const start = migration.indexOf(declaration);
+    const end = migration.indexOf("$$;", start);
+    assert.ok(start >= 0 && end > start, "Missing shipped Circle reveal predicate");
+    await db.exec(migration.slice(start, end + 3).replace(/^create function/, "create or replace function"));
+  }
+  await db.exec("set check_function_bodies=on");
 }

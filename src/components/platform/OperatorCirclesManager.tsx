@@ -12,7 +12,7 @@ import StateLabel from "@/components/platform/StateLabel";
 import OperatorDialog from "@/components/platform/OperatorDialog";
 import OperatorMemberAvatar from "@/components/platform/OperatorMemberAvatar";
 import type { OperatorMemberSummary } from "@/lib/platform/model";
-import type { OpsCircleMemberAssignment, OpsCircleSummary } from "@/lib/platform/ops-repository";
+import type { CircleAdminChoices, LastSeatChoice, OpsCircleMemberAssignment, OpsCircleSummary } from "@/lib/platform/ops-repository";
 
 const SECONDARY = "bg-[var(--operator-surface)] text-[color:var(--operator-ink)] inline-flex min-h-11 items-center justify-center rounded-none px-3 py-2 text-sm font-medium underline decoration-[color:var(--operator-ink)]/25 underline-offset-4 hover:text-[var(--operator-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40";
 type Notice = { error: boolean; text: string } | null;
@@ -22,7 +22,7 @@ type Confirmation =
   | { kind: "activate" | "delete" | "archive"; circleId: string }
   | null;
 
-async function request<T>(path: string, method: "POST" | "PATCH" | "DELETE", body: Record<string, string>): Promise<T> {
+async function request<T>(path: string, method: "POST" | "PATCH" | "DELETE", body: Record<string, unknown>): Promise<T> {
   const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const payload = await response.json().catch(() => null);
   if (!response.ok || !payload) throw new Error(typeof payload?.error === "string" ? payload.error : "The change could not be saved. Refresh the Circle and try again.");
@@ -31,7 +31,7 @@ async function request<T>(path: string, method: "POST" | "PATCH" | "DELETE", bod
 
 export default function OperatorCirclesManager({
   initialCircles, initialAssignments, candidates, initialMemberId, initialCircleId,
-  memberQuery = "", candidateTotal, candidatePage = 1, candidatePageCount = 1, pinnedMemberId, preview, children, communications, shaper,
+  adminChoices, memberQuery = "", candidateTotal, candidatePage = 1, candidatePageCount = 1, pinnedMemberId, preview, children, communications, shaper,
 }: {
   initialCircles: OpsCircleSummary[];
   initialAssignments: OpsCircleMemberAssignment[];
@@ -39,6 +39,7 @@ export default function OperatorCirclesManager({
   initialMemberId?: string;
   initialCircleId?: string;
   memberQuery?: string;
+  adminChoices?: CircleAdminChoices;
   candidateTotal: number;
   candidatePage?: number;
   candidatePageCount?: number;
@@ -51,9 +52,11 @@ export default function OperatorCirclesManager({
   const router = useRouter();
   const [circles, setCircles] = useState(initialCircles);
   const [assignments, setAssignments] = useState(initialAssignments);
-  const memberCircle = initialAssignments.find((assignment) => assignment.memberId === initialMemberId)?.circleId;
+  const memberCircle = initialAssignments.find((assignment) => assignment.memberId === initialMemberId && assignment.assignmentKind !== "affiliation")?.circleId;
   const [openCircleId, setOpenCircleId] = useState(initialCircles.some((circle) => circle.id === initialCircleId) ? initialCircleId : memberCircle);
-  const [pending, setPending] = useState(false);
+  const [saving, setPending] = useState(false);
+  const [refreshingRoster, setRefreshingRoster] = useState(false);
+  const pending = saving || refreshingRoster;
   const requestInFlight = useRef(false);
   const [confirmation, setConfirmation] = useState<Confirmation>(null);
   const [notices, setNotices] = useState<Record<string, Notice>>({});
@@ -64,14 +67,23 @@ export default function OperatorCirclesManager({
   const [circleQuery, setCircleQuery] = useState("");
   const [circleFilter, setCircleFilter] = useState("current");
   const [exceptionReason, setExceptionReason] = useState("");
+  const [bulkSelection, setBulkSelection] = useState<string[]>([]);
+  const [affiliateId, setAffiliateId] = useState("");
+  const [lastSeatChoice, setLastSeatChoice] = useState<LastSeatChoice | "">("");
+  const [replacementMemberId, setReplacementMemberId] = useState("");
   const [confirmationName, setConfirmationName] = useState("");
   const confirmationFieldRef = useRef<HTMLInputElement>(null);
   const destinationFieldRef = useRef<HTMLSelectElement>(null);
   const confirmationTarget = confirmation ? `${confirmation.kind}:${confirmation.circleId}:${"assignmentId" in confirmation ? confirmation.assignmentId : ""}` : null;
 
   useEffect(() => setCircles(initialCircles), [initialCircles]);
-  useEffect(() => setAssignments(initialAssignments), [initialAssignments]);
   useEffect(() => {
+    setAssignments(initialAssignments);
+    setRefreshingRoster(false);
+  }, [initialAssignments]);
+  useEffect(() => {
+    setBulkSelection([]);
+    setAffiliateId("");
     setOpenCircleId(initialCircleId ?? memberCircle);
     setConfirmation(null);
   }, [initialCircleId, memberCircle]);
@@ -88,6 +100,8 @@ export default function OperatorCirclesManager({
     if (createOpen) createNameRef.current?.focus();
   }, [createOpen]);
   useEffect(() => {
+    setLastSeatChoice("");
+    setReplacementMemberId("");
     const field = confirmationFieldRef.current ?? destinationFieldRef.current;
     if (!field) return;
     const trigger = document.activeElement;
@@ -99,12 +113,14 @@ export default function OperatorCirclesManager({
 
   const initialMember = candidates.find((member) => member.memberId === initialMemberId);
   const visibleCircles = circles.filter((circle) => circle.id === openCircleId || (
-    (circleFilter === "all" || circleFilter === "current" && (circle.status === "forming" || circle.status === "active") || circle.status === circleFilter)
+    (circleFilter === "all" || circleFilter === "current" && ["forming", "active", "vacant"].includes(circle.status) || circle.status === circleFilter)
     && `${circle.name} ${circle.shaper?.name ?? ""} ${circle.blockName ?? ""}`.toLowerCase().includes(circleQuery.trim().toLowerCase())
   ));
   function openWorkspace(circleId: string) {
     setOpenCircleId(circleId);
     setExceptionReason("");
+    setBulkSelection([]);
+    setAffiliateId("");
     setConfirmation(null);
     const params = new URLSearchParams({ circleId });
     if (initialMemberId) params.set("memberId", initialMemberId);
@@ -121,14 +137,15 @@ export default function OperatorCirclesManager({
     createButtonRef.current?.focus({ preventScroll: true });
   }
   function placementIssue(member: OperatorMemberSummary) {
-    const assignment = assignments.find((item) => item.memberId === member.memberId);
+    const assignment = assignments.find((item) => item.memberId === member.memberId && item.assignmentKind !== "affiliation");
     if (assignment) return `Already in ${circles.find((item) => item.id === assignment.circleId)?.name ?? member.circleName ?? "a Circle"}.`;
     if (member.membershipFunding !== "operator" && member.membershipFunding !== "complimentary" && member.membershipState && member.membershipState !== "active") return `Membership is ${member.membershipState.replaceAll("_", " ")}. Review membership before adding this person.`;
     return getCirclePlacementIssue(member);
   }
   const eligibleMembers = candidates.filter((member) => !placementIssue(member));
-  const available = (circle: OpsCircleSummary) => (circle.status === "forming" || circle.status === "active");
+  const available = (circle: OpsCircleSummary) => ["forming","active","vacant"].includes(circle.status);
   function transferIssue(member: OpsCircleMemberAssignment) {
+    if (member.assignmentKind === "affiliation") return "This is an additional Circle seat. Remove it here, then add an additional seat in the other Circle.";
     const saved = candidates.find((candidate) => candidate.memberId === member.memberId);
     if (member.membershipFunding !== "operator" && member.membershipFunding !== "complimentary" && saved?.membershipState && saved.membershipState !== "active") return "Review this person’s membership before moving them.";
     if (member.administrativeOnboardingState && member.administrativeOnboardingState !== "completed") return "Complete this person’s profile and agreement before moving them.";
@@ -138,6 +155,7 @@ export default function OperatorCirclesManager({
   }
 
   function beginMove(member: OpsCircleMemberAssignment, panelCircleId: string, toCircleId = "") {
+    if (member.assignmentKind === "affiliation") return;
     setExceptionReason("");
     setConfirmation({ kind: "move", circleId: panelCircleId, memberId: member.memberId, assignmentId: member.assignmentId, toCircleId });
   }
@@ -153,7 +171,7 @@ export default function OperatorCirclesManager({
     return item ? <p className={`mt-3 text-sm leading-relaxed ${item.error ? "text-[var(--operator-danger)]" : "text-[var(--operator-success-text)]"}`} role={item.error ? "alert" : "status"}>{item.text}</p> : null;
   }
   async function change(key: string, work: () => Promise<string>) {
-    if (requestInFlight.current) return;
+    if (requestInFlight.current || refreshingRoster) return;
     if (preview) {
       setNotices((current) => ({ ...current, [key]: { error: false, text: "Preview only. No Circle or member record was changed." } }));
       setConfirmation(null);
@@ -191,12 +209,7 @@ export default function OperatorCirclesManager({
         || result.assignment.memberId !== member.memberId || result.assignment.circleId !== circle.id) {
         throw new Error("The response could not be verified. Refresh the Circle to confirm whether the member was added before repeating this action.");
       }
-      setAssignments((current) => current.some((assignment) => assignment.memberId === member.memberId) ? current : [...current, {
-        memberId: member.memberId, circleId: circle.id, name: member.name, email: member.email,
-        assignmentId: result.assignment.id, assignedAt: result.assignment.assignedAt,
-        accountState: member.accountState, billingState: member.billingState, programState: member.programState,
-      }]);
-      if (result.assignment.created) setCircles((current) => current.map((item) => item.id === circle.id ? { ...item, activeMembers: item.activeMembers + 1 } : item));
+      setRefreshingRoster(true);
       return `${member.name} ${result.assignment.created ? "added to" : "is already in"} ${circle.name}.${circle.status === "forming" ? " Activate this Circle when it is ready." : ""} Connected Calendar changes are queued; check affected Experiences for their sync status.`;
     });
   }
@@ -210,13 +223,15 @@ export default function OperatorCirclesManager({
         const result = await request<{ circle: OpsCircleSummary }>("/api/ops/circles", "PATCH", { circleId: circle.id });
         if (!result.circle || result.circle.id !== circle.id || result.circle.status !== "active" || !Number.isInteger(result.circle.activeMembers) || result.circle.activeMembers < 1) throw new Error("The response could not be verified. Refresh to confirm the Circle status before repeating this action.");
         setCircles((current) => current.map((item) => item.id === circle.id ? { ...item, status: result.circle.status, activeMembers: result.circle.activeMembers } : item));
-        return `${circle.name} is active. Its members can now complete Foundations once their other requirements are met.`;
+        return `${circle.name} is active. Members can enter the room once their placement is revealed.`;
       });
     } else if (currentConfirmation.kind === "move") {
       const member = assignments.find((item) => item.assignmentId === currentConfirmation.assignmentId && item.memberId === currentConfirmation.memberId);
       const destination = circles.find((item) => item.id === currentConfirmation.toCircleId);
       const source = circles.find((item) => item.id === member?.circleId);
       if (!member || !source || !destination || source.id === destination.id || !available(destination) || transferIssue(member)) return;
+      const requestsReview = destination.activeMembers >= destination.capacity || destination.activeMembers === destination.capacity - 1 && exceptionReason.trim();
+      if (!requestsReview && lastSeatIssue(source, true)) return;
       await change(circle.id, async () => {
         if (destination.activeMembers >= destination.capacity || destination.activeMembers === destination.capacity - 1 && exceptionReason.trim()) {
           await request("/api/ops/circle-placement-reviews", "POST", { memberId: member.memberId, circleId: destination.id, reason: exceptionReason });
@@ -224,20 +239,16 @@ export default function OperatorCirclesManager({
         }
         const result = await request<{ transfer: { id: string; previousAssignmentId: string; assignedAt: string; memberId: string; fromCircleId: string; circleId: string; fromCircleStatus: OpsCircleSummary["status"]; fromBlockId: string | null; fromBlockStatus: OpsCircleSummary["blockStatus"] } }>("/api/ops/circle-transfers", "POST", {
           memberId: member.memberId, fromCircleId: source.id, assignmentId: member.assignmentId, toCircleId: destination.id,
+          ...(lastSeatChoice ? { lastSeatChoice, ...(lastSeatChoice === "replace" ? { replacementMemberId } : {}) } : {}),
         });
         const moved = result.transfer;
         if (!moved || typeof moved.id !== "string" || !moved.id || moved.id === member.assignmentId
           || moved.previousAssignmentId !== member.assignmentId || moved.memberId !== member.memberId
           || moved.fromCircleId !== source.id || moved.circleId !== destination.id
-          || !Number.isFinite(Date.parse(moved.assignedAt)) || !["active", "forming", "archived", "completed"].includes(moved.fromCircleStatus)) {
+          || !Number.isFinite(Date.parse(moved.assignedAt)) || !["active", "forming", "vacant", "archived", "completed"].includes(moved.fromCircleStatus)) {
           throw new Error("The response could not be verified. Refresh both rosters to confirm the move before repeating it.");
         }
-        setAssignments((current) => current.map((item) => item.assignmentId === member.assignmentId ? { ...item, assignmentId: moved.id, circleId: moved.circleId, assignedAt: moved.assignedAt } : item));
-        setCircles((current) => current.map((item) => ({ ...item,
-          ...(item.id === source.id ? { activeMembers: Math.max(0, item.activeMembers - 1), status: moved.fromCircleStatus } : {}),
-          ...(item.id === destination.id ? { activeMembers: item.activeMembers + 1 } : {}),
-          ...(moved.fromBlockId && item.blockId === moved.fromBlockId ? { blockStatus: moved.fromBlockStatus } : {}),
-        })));
+        setRefreshingRoster(true);
         return `${member.name} moved from ${source.name} to ${destination.name}. Their history is preserved.${moved.fromCircleStatus === "archived" ? " The empty source Circle is now archived." : ""}${moved.fromBlockStatus === "archived" ? " Its Block is also archived." : ""} Connected Calendar changes are queued; check affected Experiences for their sync status.`;
       });
     } else if (currentConfirmation.kind === "delete" || currentConfirmation.kind === "archive") {
@@ -256,14 +267,11 @@ export default function OperatorCirclesManager({
     } else if (currentConfirmation.kind === "remove") {
       const member = assignments.find((assignment) => assignment.assignmentId === currentConfirmation.assignmentId && assignment.memberId === currentConfirmation.memberId && assignment.circleId === circle.id);
       if (!member) { setConfirmation(null); return; }
+      if (lastSeatIssue(circle)) return;
       await change(circle.id, async () => {
-        const result = await request<{ assignment: { circleId: string; circleStatus: OpsCircleSummary["status"]; blockId: string | null; blockStatus: OpsCircleSummary["blockStatus"] } }>("/api/ops/circle-assignments", "PATCH", { memberId: member.memberId, circleId: circle.id });
-        if (!result.assignment || result.assignment.circleId !== circle.id || !["active", "forming", "archived", "completed"].includes(result.assignment.circleStatus)) throw new Error("The response could not be verified. Refresh the roster before making another change.");
-        setAssignments((current) => current.filter((assignment) => assignment.assignmentId !== member.assignmentId));
-        setCircles((current) => current.map((item) => ({ ...item,
-          ...(item.id === circle.id ? { activeMembers: Math.max(0, item.activeMembers - 1), status: result.assignment.circleStatus } : {}),
-          ...(result.assignment.blockId && item.blockId === result.assignment.blockId ? { blockStatus: result.assignment.blockStatus } : {}),
-        })));
+        const result = await request<{ assignment: { circleId: string; circleStatus: OpsCircleSummary["status"]; blockId: string | null; blockStatus: OpsCircleSummary["blockStatus"] } }>("/api/ops/circle-assignments", "PATCH", { memberId: member.memberId, circleId: circle.id, assignmentId: member.assignmentId, ...(lastSeatChoice ? { lastSeatChoice, ...(lastSeatChoice === "replace" ? { replacementMemberId } : {}) } : {}) });
+        if (!result.assignment || result.assignment.circleId !== circle.id || !["active", "forming", "vacant", "archived", "completed"].includes(result.assignment.circleStatus)) throw new Error("The response could not be verified. Refresh the roster before making another change.");
+        setRefreshingRoster(true);
         return `${member.name} removed from ${circle.name}. Their account and history are unchanged.${result.assignment.circleStatus === "archived" ? " The empty Circle is now archived." : ""}${result.assignment.blockStatus === "archived" ? " Its Block is also archived." : ""} Connected Calendar changes are queued; check affected Experiences for their sync status.`;
       });
     }
@@ -273,6 +281,10 @@ export default function OperatorCirclesManager({
     event.preventDefault();
     const name = circleName.trim();
     if (name.length < 2) return;
+    if (adminChoices && !name.toUpperCase().startsWith(adminChoices.initial)) {
+      setNotices(current => ({ ...current, create: { error: true, text: `The next Circle name must start with ${adminChoices.initial}.` } }));
+      return;
+    }
     await change("create", async () => {
       const result = await request<{ circle: OpsCircleSummary }>("/api/ops/circles", "POST", { name });
       if (!result.circle || typeof result.circle.id !== "string" || !result.circle.id || typeof result.circle.name !== "string"
@@ -287,13 +299,108 @@ export default function OperatorCirclesManager({
     });
   }
 
+  function lastSeatIssue(source: OpsCircleSummary | undefined, moving = false) {
+    if (!source || !["forming", "active"].includes(source.status)
+      || assignments.filter(row => row.circleId === source.id).length > (moving ? 2 : 1)) return false;
+    return !lastSeatChoice || lastSeatChoice === "replace" && !adminChoices?.affiliations.some(person =>
+      person.id === replacementMemberId && !assignments.some(row => row.circleId === source.id && row.memberId === person.id));
+  }
+
+  function lastSeatOptions(source: OpsCircleSummary | undefined, member: OpsCircleMemberAssignment, moving = false) {
+    if (!source || !["forming","active"].includes(source.status)) return null;
+    const seats = assignments.filter(row => row.circleId === source.id);
+    if (seats.length > (moving ? 2 : 1)) return null;
+    return <fieldset disabled={pending} className="mt-4 grid gap-3"><legend className="font-semibold">If this leaves {source.name} empty</legend>
+      <label className="text-sm">Circle decision<select aria-label="Last member decision" className={OPERATOR_FIELD_CLASS} value={lastSeatChoice}
+        onChange={event => { setLastSeatChoice(event.target.value as LastSeatChoice | ""); setReplacementMemberId(""); }}>
+        <option value="">Choose an action</option><option value="replace">Assign a founder or admin</option>
+        <option value="vacant">{source.status === "forming" ? "Keep as a vacant draft" : "Keep vacant and inactive"}</option><option value="archive">Archive and retain history</option>
+      </select></label>
+      {lastSeatChoice === "replace" ? <label className="text-sm">Who stays in the Circle?<select aria-label="Replacement founder or admin" className={OPERATOR_FIELD_CLASS} value={replacementMemberId}
+        onChange={event => setReplacementMemberId(event.target.value)}><option value="">Choose a person</option>
+        {adminChoices?.affiliations.filter(person => person.id !== member.memberId && !seats.some(row => row.memberId === person.id)).map(person =>
+          <option key={person.id} value={person.id}>{person.name}</option>)}</select></label> : null}
+    </fieldset>;
+  }
+
+  function placementTools(circle: OpsCircleSummary) {
+    if (!adminChoices) return null;
+    const unplaced = circle.id === adminChoices.foundersCircleId ? [] : adminChoices.unplaced.filter(person =>
+      !assignments.some(seat => seat.memberId === person.id && seat.assignmentKind !== "affiliation"));
+    const selected = unplaced.filter(person => bulkSelection.includes(person.id));
+    const affiliateChoices = adminChoices.affiliations.filter(person =>
+      !assignments.some(seat => seat.memberId === person.id && seat.circleId === circle.id));
+    const capacityIssue = selected.length + circle.activeMembers > circle.capacity && exceptionReason.trim().length < 10;
+    return <div className="mb-4 space-y-3">
+      {unplaced.length ? <details className="border-b border-current/20 pb-3">
+        <summary className="min-h-11 cursor-pointer content-center font-semibold">Assign multiple members</summary>
+        <p className="mt-2 text-sm text-[color:var(--operator-muted)]">Select members without a primary Circle. Shared-membership partners are placed together.</p>
+        <fieldset disabled={pending}>
+          <legend className="sr-only">Members to place in {circle.name}</legend>
+          <label className="mt-3 flex min-h-11 items-center gap-2"><input type="checkbox" checked={selected.length === unplaced.length}
+            onChange={event => setBulkSelection(event.target.checked ? unplaced.map(person => person.id) : [])} />Select all ({unplaced.length})</label>
+          <div className="my-3 grid max-h-72 gap-2 overflow-y-auto sm:grid-cols-2">{unplaced.map(person => <label key={person.id} className="flex min-h-11 items-center gap-2">
+            <input type="checkbox" checked={bulkSelection.includes(person.id)} onChange={event => setBulkSelection(ids =>
+              event.target.checked ? [...new Set([...ids, person.id])] : ids.filter(id => id !== person.id))} />{person.name}
+          </label>)}</div>
+          {selected.length + circle.activeMembers >= circle.capacity ? <label className="block text-sm">Capacity exception reason<textarea className={OPERATOR_FIELD_CLASS}
+            value={exceptionReason} onChange={event => setExceptionReason(event.target.value)} minLength={10} maxLength={1000}
+            required={selected.length + circle.activeMembers > circle.capacity} />
+            <span className="mt-2 block text-xs text-[color:var(--operator-muted)]">An included partner may add another seat. Explain any placement above capacity.</span>
+          </label> : null}
+        </fieldset>
+        <button className={OPERATOR_BUTTON_CLASS} disabled={pending || !selected.length || capacityIssue} type="button" onClick={() => {
+          if (!selected.length || capacityIssue || !available(circle)) return;
+          return change(circle.id, async () => {
+            const result = await request<{ assignments: Array<{ id: string; memberId: string; circleId: string; assignedAt: string; created: boolean }> }>(
+              "/api/ops/circle-assignments", "POST", { circleId: circle.id, memberIds: selected.map(person => person.id), exceptionReason });
+            if (!Array.isArray(result.assignments) || !selected.every(person => result.assignments.some(seat => seat.memberId === person.id))
+              || result.assignments.some(seat => !seat || typeof seat.id !== "string" || !seat.id || seat.circleId !== circle.id
+                || typeof seat.created !== "boolean" || !Number.isFinite(Date.parse(seat.assignedAt)))) {
+              throw new Error("The response could not be verified. Refresh the Circle to confirm placement before repeating this action.");
+            }
+            setBulkSelection([]);
+            setRefreshingRoster(true);
+            return `Placed the selected members in ${circle.name}. Shared-membership partners are included. Connected Calendar changes are queued.`;
+          });
+        }}>Assign {selected.length || ""} to {circle.name}</button>
+      </details> : null}
+      {affiliateChoices.length ? <details className="border-b border-current/20 pb-3">
+        <summary className="min-h-11 cursor-pointer content-center font-semibold">Add founder or admin</summary>
+        <p className="mt-2 text-sm text-[color:var(--operator-muted)]">An additional seat keeps their primary Circle, including Ash, unchanged.</p>
+        <fieldset disabled={pending}>
+          <legend className="sr-only">Additional Circle seat</legend>
+          <label className="my-3 block text-sm">Founder or administrator<select aria-label="Additional Circle seat" className={OPERATOR_FIELD_CLASS} value={affiliateId} onChange={event => setAffiliateId(event.target.value)}>
+            <option value="">Choose a person</option>{affiliateChoices.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+          {circle.activeMembers >= circle.capacity ? <label className="block text-sm">Capacity exception reason<textarea className={OPERATOR_FIELD_CLASS}
+            value={exceptionReason} onChange={event => setExceptionReason(event.target.value)} minLength={10} maxLength={1000} required /></label> : null}
+        </fieldset>
+        <button className={OPERATOR_BUTTON_CLASS} disabled={pending || !affiliateChoices.some(person => person.id === affiliateId)
+          || circle.activeMembers >= circle.capacity && exceptionReason.trim().length < 10} type="button" onClick={() => {
+          if (!available(circle) || !affiliateChoices.some(person => person.id === affiliateId)
+            || circle.activeMembers >= circle.capacity && exceptionReason.trim().length < 10) return;
+          return change(circle.id, async () => {
+            const result = await request<{ seat: { id: string; created: boolean } }>("/api/ops/circle-assignments", "POST", {
+              circleId: circle.id, memberId: affiliateId, kind: "affiliation", exceptionReason });
+            if (!result.seat || typeof result.seat.id !== "string" || !result.seat.id || typeof result.seat.created !== "boolean") {
+              throw new Error("The response could not be verified. Refresh the Circle to confirm the additional seat before repeating this action.");
+            }
+            setAffiliateId("");
+            setRefreshingRoster(true);
+            return `Additional seat saved in ${circle.name}. Their primary Circle is unchanged. Connected Calendar changes are queued.`;
+          });
+        }}>Add to {circle.name}</button>
+      </details> : null}
+    </div>;
+  }
+
   function confirmPanel(circle: OpsCircleSummary, member?: OpsCircleMemberAssignment) {
     if (!confirmation || confirmation.circleId !== circle.id) return null;
     if (confirmation.kind === "move") {
       if (!member || member.assignmentId !== confirmation.assignmentId) return null;
       const source = circles.find((item) => item.id === member.circleId);
       const destination = circles.find((item) => item.id === confirmation.toCircleId);
-      const destinations = circles.filter((item) => item.id !== member.circleId && available(item));
+      const destinations = circles.filter((item) => item.id !== member.circleId && item.id !== adminChoices?.foundersCircleId && available(item));
       const issue = transferIssue(member);
       const requestsCapacityReview = Boolean(destination && (destination.activeMembers >= destination.capacity
         || destination.activeMembers === destination.capacity - 1 && exceptionReason.trim()));
@@ -304,7 +411,7 @@ export default function OperatorCirclesManager({
           <label className="mt-3 block"><span className={OPERATOR_LABEL_TEXT_CLASS}>Move to</span><select ref={destinationFieldRef} className={`${OPERATOR_FIELD_CLASS} mt-2`} aria-label={`New Circle for ${member.name}`} value={confirmation.toCircleId} disabled={pending} onChange={(event) => { setExceptionReason(""); setConfirmation({ ...confirmation, toCircleId: event.target.value }); }}>
             <option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="">Choose a Circle</option>{destinations.map((item) => <option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" key={item.id} value={item.id}>{item.name} · {item.activeMembers} {item.activeMembers === 1 ? "person" : "people"} · capacity {item.capacity} · {item.status}</option>)}
           </select></label>
-          <p className="mt-3 text-xs leading-relaxed text-[color:var(--operator-muted)]">Their membership and history stay intact. Above a Circle’s configured capacity, an Administrator reviews the exception before the move.{destination?.status === "forming" ? " This Circle must be activated before they can finish Foundations." : ""}{source?.status === "active" && source.activeMembers === 1 ? " Moving the last member archives the old Circle; its Block may also be archived if too few Circles remain." : ""}</p>
+          <p className="mt-3 text-xs leading-relaxed text-[color:var(--operator-muted)]">Above the Circle’s capacity, an administrator reviews the exception before the move.</p>
         </> : <p className="mt-3 text-sm">No other Circles have an open place. <Link href="/ops/circles#create-circle" className="underline" onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
@@ -313,8 +420,10 @@ export default function OperatorCirclesManager({
           setCreateOpen(true);
           router.replace("/ops/circles#create-circle", { scroll: false });
         }}>Create a Circle</Link> first.</p>}
+        {destination?.status === "forming" && <p className="mt-2 text-sm text-[var(--operator-muted)]">Activate this Circle when it is ready. Members can enter the room once their placement is revealed.</p>}
+        {lastSeatOptions(source,member,true)}
         {destination && destination.activeMembers >= destination.capacity - 1 ? <label className="mt-3 block text-sm">{destination.activeMembers === destination.capacity - 1 ? "Capacity review reason · for moving a couple (optional for one person)" : "Exception reason"}<textarea className={`${OPERATOR_FIELD_CLASS} mt-2`} value={exceptionReason} onChange={event => setExceptionReason(event.target.value)} minLength={10} maxLength={1000} required={destination.activeMembers >= destination.capacity} placeholder="Why is this placement appropriate above the configured capacity?" />{destination.activeMembers === destination.capacity - 1 ? <span className="mt-2 block text-xs text-[color:var(--operator-muted)]">A couple would exceed this Circle’s capacity. Add a reason to request review; leave blank when moving one person.</span> : null}</label> : null}
-        <div className="mt-3 flex flex-wrap gap-2"><button className={OPERATOR_BUTTON_CLASS} disabled={pending || !!issue || !destination || !available(destination) || destination.id === member.circleId} onClick={() => confirmChange(circle)} type="button">{pending ? "Saving…" : requestsCapacityReview ? "Request exception" : "Confirm move"}</button><button className={OPERATOR_BUTTON_CLASS} disabled={pending} onClick={() => setConfirmation(null)} type="button">Cancel</button></div>
+        <div className="mt-3 flex flex-wrap gap-2"><button className={OPERATOR_BUTTON_CLASS} disabled={pending || !!issue || !destination || !available(destination) || destination.id === member.circleId || !requestsCapacityReview && lastSeatIssue(source, true)} onClick={() => confirmChange(circle)} type="button">{pending ? "Saving…" : requestsCapacityReview ? "Request exception" : "Confirm move"}</button><button className={OPERATOR_BUTTON_CLASS} disabled={pending} onClick={() => setConfirmation(null)} type="button">Cancel</button></div>
       </div>;
     }
     if (confirmation.kind === "delete" || confirmation.kind === "archive") {
@@ -330,14 +439,16 @@ export default function OperatorCirclesManager({
     if (confirmation.kind === "remove" && (!member || member.assignmentId !== confirmation.assignmentId)) return null;
     if (confirmation.kind === "activate" && member) return null;
     return <div className="operator-emphasis mt-3 rounded-none p-4" data-operator-tone="wait" role="group" aria-label={confirmation.kind === "remove" ? "Confirm member removal" : "Confirm Circle activation"}>
-      <p className="text-sm leading-relaxed">{confirmation.kind === "remove" ? <>Remove <strong>{member?.name}</strong> from <strong>{circle.name}</strong>? Their account and history stay intact.{circle.status === "active" && circle.activeMembers === 1 ? " This is the last member: the Circle will be archived, and its Block may also be archived if too few Circles remain." : ""}</> : <>Activate <strong>{circle.name}</strong> for all its members?</>}</p>
-      <div className="mt-3 flex flex-wrap gap-2"><button className={OPERATOR_BUTTON_CLASS} disabled={pending} onClick={() => confirmChange(circle)} type="button">{pending ? "Saving…" : confirmation.kind === "remove" ? "Confirm removal" : "Confirm activation"}</button><button className={OPERATOR_BUTTON_CLASS} disabled={pending} onClick={() => setConfirmation(null)} type="button">Cancel</button></div>
+      <p className="text-sm leading-relaxed">{confirmation.kind === "remove" ? <>Remove <strong>{member?.name}</strong> from <strong>{circle.name}</strong>? Their account and history stay intact.</> : <>Activate <strong>{circle.name}</strong> for all its members?</>}</p>
+      {confirmation.kind === "remove" && member ? lastSeatOptions(circle,member) : null}
+      <div className="mt-3 flex flex-wrap gap-2"><button className={OPERATOR_BUTTON_CLASS} disabled={pending || confirmation.kind === "remove" && lastSeatIssue(circle)} onClick={() => confirmChange(circle)} type="button">{pending ? "Saving…" : confirmation.kind === "remove" ? "Confirm removal" : "Confirm activation"}</button><button className={OPERATOR_BUTTON_CLASS} disabled={pending} onClick={() => setConfirmation(null)} type="button">Cancel</button></div>
     </div>;
   }
 
   return (
     <div className="grid gap-3">
-      <CirclePlacementReviewQueue preview={preview} />
+      {refreshingRoster ? <p role="status" className="text-sm">Refreshing the saved Circle roster…</p> : null}
+      <CirclePlacementReviewQueue preview={preview} affiliates={adminChoices?.affiliations} seats={assignments} />
       <div className="operator-record-header flex flex-wrap items-center justify-between gap-3 text-sm">
         <div className="flex items-baseline gap-3"><h2 className="operator-page-heading">Circles</h2><p className="text-xs text-[color:var(--operator-muted)]">{circles.length} total</p></div>
         <button ref={createButtonRef} className={OPERATOR_BUTTON_CLASS} type="button" aria-expanded={createOpen} aria-controls="create-circle" disabled={pending} onClick={() => createOpen ? closeCreation() : setCreateOpen(true)}>+ Create a Circle</button>
@@ -345,12 +456,13 @@ export default function OperatorCirclesManager({
       <section id="create-circle" aria-labelledby="create-circle-heading" hidden={!createOpen} className="scroll-mt-28 operator-bento-card">
         <h2 id="create-circle-heading" className="operator-record-title">New Circle</h2>
         <p className="mt-2 text-sm text-[color:var(--operator-muted)]">The recommended range is 7–13 people, including the Circle Supporter. Libby receives a work task when an active Circle falls outside that range.</p>
-        <form onSubmit={createCircle} className="mt-4 flex flex-wrap items-end gap-3"><label className="min-w-0 flex-1"><span className={OPERATOR_LABEL_TEXT_CLASS}>Circle name</span><input ref={createNameRef} className={`${OPERATOR_FIELD_CLASS} mt-2`} name="name" minLength={2} maxLength={80} required placeholder="Circle 02" value={circleName} onChange={(event) => setCircleName(event.target.value)} disabled={pending} /></label><button className={OPERATOR_BUTTON_CLASS} disabled={pending} type="submit">Create Circle</button><button className={OPERATOR_BUTTON_CLASS} disabled={pending} type="button" onClick={closeCreation}>Cancel</button></form>
+        {adminChoices ? <p className="mt-2 text-sm">The next Circle starts with <strong>{adminChoices.initial}</strong>. Choose an earth-inspired name.</p> : null}
+        <form onSubmit={createCircle} className="mt-4 flex flex-wrap items-end gap-3"><label className="min-w-0 flex-1"><span className={OPERATOR_LABEL_TEXT_CLASS}>Circle name</span><input ref={createNameRef} className={`${OPERATOR_FIELD_CLASS} mt-2`} name="name" minLength={2} maxLength={80} required placeholder={adminChoices?.initial ? `${adminChoices.initial}…` : "Circle name"} value={circleName} onChange={(event) => setCircleName(event.target.value)} disabled={pending} /></label><button className={OPERATOR_BUTTON_CLASS} disabled={pending} type="submit">Create Circle</button><button className={OPERATOR_BUTTON_CLASS} disabled={pending} type="button" onClick={closeCreation}>Cancel</button></form>
       </section>
       {notice("create")}
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_14rem]">
         <label><span className={OPERATOR_LABEL_TEXT_CLASS}>Find a Circle</span><input className={`${OPERATOR_FIELD_CLASS} mt-2`} type="search" placeholder="Circle, Circle Supporter, or Block" value={circleQuery} onChange={(event) => setCircleQuery(event.target.value)} /></label>
-        <label><span className={OPERATOR_LABEL_TEXT_CLASS}>Show</span><select className={`${OPERATOR_FIELD_CLASS} mt-2`} value={circleFilter} onChange={(event) => setCircleFilter(event.target.value)}><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="current">Active & forming</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="active">Active</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="forming">Forming</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="completed">Completed</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="archived">Archived</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="all">All Circles</option></select></label>
+        <label><span className={OPERATOR_LABEL_TEXT_CLASS}>Show</span><select className={`${OPERATOR_FIELD_CLASS} mt-2`} value={circleFilter} onChange={(event) => setCircleFilter(event.target.value)}><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="current">Current Circles</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="active">Active</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="forming">Forming</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="completed">Completed</option><option value="vacant">Vacant</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="archived">Archived</option><option className="bg-[var(--operator-surface)] text-[color:var(--operator-ink)]" value="all">All Circles</option></select></label>
       </div>
       {!confirmation || (confirmation.kind !== "delete" && confirmation.kind !== "archive") ? notice("circle-removal") : null}
       <section id="assign-member" className="scroll-mt-28" aria-label="Circles and members">
@@ -391,15 +503,17 @@ export default function OperatorCirclesManager({
                 <div className="grid gap-3">
                   <div><h3 className="mb-3 flex items-baseline gap-3"><span className={OPERATOR_LABEL_TEXT_CLASS}>Members</span><span className="text-sm text-[color:var(--operator-muted)]">{circle.activeMembers} {circle.activeMembers === 1 ? "person" : "people"} · capacity {circle.capacity}</span></h3>
                     {roster.length ? <ul className="grid gap-x-5 gap-y-1 md:grid-cols-2">{roster.map((member) => <li key={member.assignmentId} className="min-w-0 py-2"><div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-center gap-3"><OperatorMemberAvatar memberId={member.memberId} className="h-10 w-10" /><div className="min-w-0"><Link className="text-sm font-semibold underline decoration-[color:var(--operator-ink)]/20 underline-offset-4" href={`/ops/members/${encodeURIComponent(member.memberId)}`}>{member.name}</Link><p className="truncate text-xs text-[color:var(--operator-muted)]">{member.email}</p></div></div>
+                      <div className="flex min-w-0 flex-1 items-center gap-3"><OperatorMemberAvatar memberId={member.memberId} className="h-10 w-10" /><div className="min-w-0"><Link className="text-sm font-semibold underline decoration-[color:var(--operator-ink)]/20 underline-offset-4" href={`/ops/members/${encodeURIComponent(member.memberId)}`}>{member.name}</Link><p className="truncate text-xs text-[color:var(--operator-muted)]">{member.email}{member.assignmentKind === "affiliation" ? " · Additional Circle" : ""}</p></div></div>
                       <div className="flex shrink-0 flex-wrap justify-end gap-3">
-                        <button type="button" className={OPERATOR_BUTTON_CLASS} disabled={pending} aria-label={`Move ${member.name} from ${circle.name}`} onClick={() => beginMove(member, circle.id)}>Move</button>
+                        <button type="button" className={OPERATOR_BUTTON_CLASS} disabled={pending || member.assignmentKind === "affiliation"} aria-label={`Move ${member.name} from ${circle.name}`} onClick={() => beginMove(member, circle.id)}>Move</button>
                         <button type="button" className={OPERATOR_BUTTON_CLASS} disabled={pending} aria-label={`Remove ${member.name} from ${circle.name}`} onClick={() => setConfirmation({ kind: "remove", circleId: circle.id, memberId: member.memberId, assignmentId: member.assignmentId })}>Remove</button>
                       </div>
                     </div>{confirmPanel(circle, member)}</li>)}</ul> : <p className="text-sm text-[color:var(--operator-muted)]">No members yet. Add the first person here.</p>}
                   </div>
                   <section id={`member-search-${circle.id}`} aria-labelledby={`member-search-heading-${circle.id}`} className="operator-glass scroll-mt-4 rounded-none p-4"><h3 id={`member-search-heading-${circle.id}`} className="font-semibold">Add members</h3><div className="mt-3">
                     {available(circle) ? <>
+                      {placementTools(circle)}
+                      {circle.id !== adminChoices?.foundersCircleId && <>
                       <p className="mb-4 text-sm leading-relaxed text-[color:var(--operator-muted)]">Shared-membership partners are placed together. Both must meet placement requirements.</p>
                       <form action={`/ops/circles#member-search-${circle.id}`} method="get" className="mb-4 flex flex-wrap gap-2">
                         <input type="hidden" name="circleId" value={circle.id} />
@@ -414,7 +528,7 @@ export default function OperatorCirclesManager({
                       <ul aria-label={`Member results for ${circle.name}`} className="grid gap-3">
                         {candidates.map((member) => {
                           const issue = placementIssue(member);
-                          const assignment = assignments.find((item) => item.memberId === member.memberId);
+                          const assignment = assignments.find((item) => item.memberId === member.memberId && item.assignmentKind !== "affiliation");
                           return <li key={member.memberId} className="operator-glass rounded-none p-3">
                             {member.memberId === pinnedMemberId ? <p className="mb-2 text-xs font-semibold text-[color:var(--operator-muted)]">Selected from member profile</p> : null}
                             <form aria-label={`Add ${member.name} to ${circle.name}`} data-member-id={member.memberId} onSubmit={(event) => addMember(event, circle, member.memberId)} className="flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center">
@@ -429,14 +543,15 @@ export default function OperatorCirclesManager({
                       </ul>
                       {!candidates.length ? <p className="py-2 text-sm leading-relaxed text-[color:var(--operator-muted)]">{memberQuery ? "No members match this search. Try their name or email, or check the member directory." : "No members are ready to add here. Search by name to check someone’s status, or allow a new member email."} <Link className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" href="/ops/members">Go to Members →</Link></p> : null}
                       {candidatePageCount > 1 ? <nav aria-label={`Member result pages for ${circle.name}`} className="mt-4 flex items-center justify-between gap-3 text-sm"><span>Page {candidatePage} of {candidatePageCount}</span><div className="flex gap-3">{candidatePage > 1 ? <Link className={SECONDARY} href={searchHref(circle.id, candidatePage - 1)}>Previous members</Link> : null}{candidatePage < candidatePageCount ? <Link className={SECONDARY} href={searchHref(circle.id, candidatePage + 1)}>Next members</Link> : null}</div></nav> : candidateTotal > candidates.length ? <p className="mt-3 text-xs text-[color:var(--operator-muted)]">Search by name or email to find people beyond these first results.</p> : null}
+                      </>}
                     </> : <p className="text-sm text-[color:var(--operator-muted)]">This Circle is closed to new members.</p>}
                   </div></section>
                 </div>
-                {circle.status === "forming" ? <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="max-w-2xl text-sm text-[color:var(--operator-muted)]">{circle.activeMembers ? "Activate this Circle now. You can schedule meetings later. Members need an active Circle to finish Foundations." : "Add the first member before activating this Circle."}</p><button className={OPERATOR_BUTTON_CLASS} type="button" disabled={pending || !circle.activeMembers} onClick={() => setConfirmation({ kind: "activate", circleId: circle.id })}>Activate {circle.name}</button></div> : null}
+                {circle.status === "forming" ? <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="max-w-2xl text-sm text-[color:var(--operator-muted)]">{circle.activeMembers ? "Activate this Circle now. You can schedule meetings later. Members can enter the room once their placement is revealed." : "Add the first member before activating this Circle."}</p><button className={OPERATOR_BUTTON_CLASS} type="button" disabled={pending || !circle.activeMembers} onClick={() => setConfirmation({ kind: "activate", circleId: circle.id })}>Activate {circle.name}</button></div> : null}
                 {confirmation?.kind === "activate" ? confirmPanel(circle) : null}
                 {notice(circle.id)}
                 {initialCircleId === circle.id && communications ? <section id="circle-communications" aria-label={`${circle.name} chat and meetings`} className="mt-3 scroll-mt-4">{communications}</section> : null}
-                {open && initialCircleId === circle.id ? <section id="circle-resources" aria-label={`${circle.name} resources`} className="mt-3 scroll-mt-4">{children}</section> : open && initialCircleId !== circle.id && (circle.status === "forming" || circle.status === "active") ? <Link className={SECONDARY} href={`/ops/circles?circleId=${encodeURIComponent(circle.id)}`}>Load Circle Supporter, meetings & resources →</Link> : null}
+                {open && initialCircleId === circle.id ? <section id="circle-resources" aria-label={`${circle.name} resources`} className="mt-3 scroll-mt-4">{children}</section> : open && initialCircleId !== circle.id && ["forming", "active", "vacant"].includes(circle.status) ? <Link className={SECONDARY} href={`/ops/circles?circleId=${encodeURIComponent(circle.id)}`}>Load Circle Supporter, meetings & resources →</Link> : null}
               </fieldset>
               <fieldset disabled={initialCircleId !== circle.id} className="mt-5 min-w-0">
                 <div className="flex flex-wrap items-center gap-x-3">
