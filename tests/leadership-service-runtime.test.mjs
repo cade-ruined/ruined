@@ -33,9 +33,11 @@ async function fixture(t) {
     create table operator_audit_events(actor_auth_user_id uuid,action text,subject_type text,subject_id text,reason text,before_snapshot jsonb,after_snapshot jsonb,metadata jsonb,dedupe_key text);
   `);
   await installOperatorFundingFunctions(db);
+  await db.exec("alter table circles add column activated_at timestamptz default now()-interval '1 day'; alter table circle_member_assignments add column assignment_kind text default 'primary'");
   await db.exec(await source("db/migrations/20260930100000_supporter_service.sql"));
   await db.exec(await source("db/migrations/20260930111000_supporter_shared_billing.sql"));
   await db.exec(await source("db/migrations/20261001130000_administrator_leadership_access.sql"));
+  await db.exec(await source("db/migrations/20261208230113_original_founder_supporter_eligibility.sql"));
   await db.query("insert into people(id) values($1)",[ids.person]);
   await db.query("insert into ruined_members(id,person_id) values($1,$2)",[ids.member,ids.person]);
   await db.query("insert into platform_users(auth_user_id,member_id,person_id,email_normalized) values($1,$2,$3,'supporter@example.test'),($4,null,null,'admin@example.test'),($5,null,null,'coordinator@example.test'),($6,null,null,'finance@example.test')",[ids.supporter,ids.member,ids.person,ids.admin,ids.coordinator,ids.finance]);
@@ -252,4 +254,73 @@ test("a couple Supporter follows shared funding and cannot use stale personal bi
   await f.db.query("update stripe_subscriptions set stripe_status='active' where id='sub_shared_supporter'");
   await f.start();
   assert.equal((await f.db.query("select count(*)::int n from circle_staff_assignments where ended_at is null")).rows[0].n, 1);
+});
+
+const originalFoundersCircle = "e140cf3c-dd56-4164-b7e4-6c97fbd39d3e";
+async function founderHistory(f, kind = "primary") {
+  await f.db.query("insert into circles(id,name,status) values($1,'Original Founders','archived')",[originalFoundersCircle]);
+  return (await f.db.query(`insert into circle_member_assignments(member_id,circle_id,assignment_kind,assigned_at,ended_at)
+    values($1,$2,$3,now()-interval '2 days',now()-interval '1 day') returning id`,[ids.member,originalFoundersCircle,kind])).rows[0].id;
+}
+
+test("an original founder may be approved and serve without rewriting actual Foundations or funding",async t=>{
+  const f=await fixture(t);
+  await f.db.exec("update member_lifecycle set foundations_state='in_progress',program_state='onboarding'");
+  await founderHistory(f);
+  await f.db.exec("create table foundation_enrollments(member_id uuid,status text,progress_percent numeric,completed_at timestamptz); insert into foundation_enrollments values('55555555-5555-4555-8555-555555555555','in_progress',40.91,null)");
+  const snapshot=async()=>({lifecycle:(await f.db.query("select * from member_lifecycle")).rows,
+    enrollment:(await f.db.query("select * from foundation_enrollments")).rows,
+    member:(await f.db.query("select * from ruined_members")).rows,
+    funding:(await f.db.query("select * from member_complimentary_grants")).rows});
+  const before=await snapshot();
+  await assert.rejects(f.start(),/readiness/);
+  await f.prepare();await f.start();
+  assert.deepEqual(await snapshot(),before);
+  assert.equal((await f.db.query("select count(*)::int as n from supporter_service_details")).rows[0].n,1);
+  assert.deepEqual((await f.db.query("select action from operator_audit_events order by action")).rows,
+    [{action:"supporter.readiness_approved"},{action:"supporter.service_started"}]);
+  assert.equal((await f.db.query("select has_function_privilege('anon','private.ruined_member_has_original_founder_history(uuid)','execute') as anon,has_function_privilege('authenticated','private.ruined_member_has_original_founder_history(uuid)','execute') as member")).rows[0].anon,false);
+  assert.equal((await f.db.query("select has_function_privilege('authenticated','private.ruined_member_has_original_founder_history(uuid)','execute') as member")).rows[0].member,false);
+});
+
+test("an administrator or additional Founders seat cannot impersonate original founding history",async t=>{
+  const f=await fixture(t);
+  await f.db.exec("update member_lifecycle set foundations_state='in_progress'");
+  await f.db.query("insert into platform_role_grants(auth_user_id,role_slug) values($1,'ops_admin')",[ids.supporter]);
+  await assert.rejects(f.prepare(),/Foundations/);
+  await founderHistory(f,"affiliation");
+  await assert.rejects(f.prepare(),/Foundations/);
+  await f.db.query("insert into supporter_readiness_approvals(auth_user_id,circle_id,approved_by_auth_user_id,reason) values($1,$2,$3,'Historical readiness')",[ids.supporter,ids.circle,ids.coordinator]);
+  await assert.rejects(f.start(),/Foundations/);
+  await assert.rejects(f.db.query("insert into circle_staff_assignments(auth_user_id,circle_id,role_slug,assigned_by_auth_user_id) values($1,$2,'circle_leader',$3)",[ids.supporter,ids.circle,ids.coordinator]),/completed Foundations or is an original founder/);
+});
+
+test("founder history never bypasses current funding, identity, standing, onboarding, or Circle membership",async t=>{
+  const f=await fixture(t);
+  await f.db.exec("update member_lifecycle set foundations_state='in_progress'");
+  await founderHistory(f);await f.prepare();
+  for(const [column,denied,restored] of [["billing_state","pending","active"],["account_state","closed","active"],["standing_state","suspended","active"],["administrative_onboarding_state","in_progress","completed"],["program_state","withdrawn","active"]]) {
+    await f.db.query(`update member_lifecycle set ${column}=$1`,[denied]);
+    await assert.rejects(f.start(),/active member/);
+    await assert.rejects(f.db.query("insert into circle_staff_assignments(auth_user_id,circle_id,role_slug,assigned_by_auth_user_id) values($1,$2,'circle_leader',$3)",[ids.supporter,ids.circle,ids.coordinator]),/eligible current member/);
+    await f.db.query(`update member_lifecycle set ${column}=$1`,[restored]);
+  }
+  await f.db.query("update platform_role_grants set revoked_at=now() where auth_user_id=$1 and role_slug='member'",[ids.supporter]);
+  await assert.rejects(f.start(),/active member/);
+  await f.db.query("update platform_role_grants set revoked_at=null where auth_user_id=$1 and role_slug='member'",[ids.supporter]);
+  await f.db.query("update circle_member_assignments set assigned_at=now()+interval '1 day' where circle_id=$1",[ids.circle]);
+  await assert.rejects(f.start(),/active member/);
+  assert.equal((await f.db.query("select count(*)::int as n from circle_staff_assignments")).rows[0].n,0);
+});
+
+test("future or unactivated Founders history is not an exemption",async t=>{
+  const f=await fixture(t);await founderHistory(f);
+  await f.db.exec("update member_lifecycle set foundations_state='in_progress'");
+  await f.db.query("update circles set activated_at=null where id=$1",[originalFoundersCircle]);
+  await assert.rejects(f.prepare(),/Foundations/);
+  await f.db.query("update circles set activated_at=now()+interval '1 day' where id=$1",[originalFoundersCircle]);
+  await assert.rejects(f.prepare(),/Foundations/);
+  await f.db.query("update circles set activated_at=now()-interval '1 day' where id=$1",[originalFoundersCircle]);
+  await f.db.query("update circle_member_assignments set assigned_at=now()+interval '1 day' where circle_id=$1",[originalFoundersCircle]);
+  await assert.rejects(f.prepare(),/Foundations/);
 });

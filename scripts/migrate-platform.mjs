@@ -157,6 +157,7 @@ const migrations = [
   "../db/migrations/20261202210000_graduation_circle_workflow.sql",
   "../db/migrations/20261202211000_circle_affiliations_and_retention.sql",
   "../db/migrations/20261202212000_circle_partner_scope.sql",
+  "../db/migrations/20261208230113_original_founder_supporter_eligibility.sql",
 ];
 
 function migrationBody(migration, migrationName) {

@@ -64,6 +64,7 @@ async function fixture(t) {
     create table block_circle_assignments (circle_id uuid, block_id uuid, ended_at timestamptz);
   `);
   await installOperatorFundingFunctions(db);
+  await db.exec("alter table circles add column activated_at timestamptz default now()-interval '1 day'; alter table circle_member_assignments add column assignment_kind text default 'primary'");
   await db.exec(await readFile(new URL("../db/migrations/20260915174319_circle_shaper_admin_eligibility.sql", import.meta.url), "utf8"));
   await db.exec(`create trigger validate_staff before insert or update of circle_id,auth_user_id,role_slug,ended_at on circle_staff_assignments for each row execute function private.ruined_validate_circle_staff_assignment()`);
   await db.query("insert into people(id) values ($1)", [ids.person]);
@@ -76,6 +77,7 @@ async function fixture(t) {
   await db.query("insert into circle_member_assignments(member_id,circle_id) values ($1,$2)", [ids.member, ids.a]);
   await db.exec(await readFile(new URL("../db/migrations/20260930100000_supporter_service.sql", import.meta.url), "utf8"));
   await db.exec(await readFile(new URL("../db/migrations/20261001130000_administrator_leadership_access.sql", import.meta.url), "utf8"));
+  await db.exec(await readFile(new URL("../db/migrations/20261208230113_original_founder_supporter_eligibility.sql", import.meta.url), "utf8"));
   await db.query("insert into supporter_readiness_approvals(auth_user_id,circle_id,approved_by_auth_user_id,reason) values($1,$2,$3,'Prepared and approved')", [ids.account, ids.a, ids.admin]);
   const placementMigration = await readFile(new URL("../db/migrations/20260930101000_circle_placement.sql", import.meta.url), "utf8");
   const countStart = placementMigration.indexOf("create or replace function private.ruined_circle_participant_count(");
@@ -317,4 +319,22 @@ test("route authenticates the actor and rejects malformed confirmation without i
   auth.trusted = true; auth.viewer = null; assert.equal((await route.POST(request(body))).status, 401);
   auth.viewer = { authUserId: ids.admin }; assert.equal((await route.POST(request(body, "text/plain"))).status, 415);
   assert.equal(calls.length, 1);
+});
+
+test("Circle candidate UI and assignment share the historical-founder exception without completing their course",async t=>{
+  const f=await fixture(t),founders="e140cf3c-dd56-4164-b7e4-6c97fbd39d3e";
+  await f.db.exec("update member_lifecycle set foundations_state='in_progress',program_state='onboarding'");
+  await f.db.query("insert into platform_role_grants(auth_user_id,role_slug) values($1,'ops_admin')",[ids.account]);
+  assert.match((await f.options()).circleMembers[0].unavailableReason,/complete Foundations/);
+  await f.db.query("insert into circles(id,name,status) values($1,'Original Founders','archived')",[founders]);
+  const history=(await f.db.query("insert into circle_member_assignments(member_id,circle_id,assignment_kind,assigned_at,ended_at) values($1,$2,'affiliation',now()-interval '2 days',now()-interval '1 day') returning id",[ids.member,founders])).rows[0].id;
+  assert.match((await f.options()).circleMembers[0].unavailableReason,/complete Foundations/);
+  await f.db.query("update circle_member_assignments set assignment_kind='primary' where id=$1",[history]);
+  assert.equal((await f.options()).circleMembers[0].unavailableReason,null);
+  const before=await f.snapshot();
+  await f.assign({grantShaperAccess:false});
+  const after=await f.snapshot();
+  for(const table of ["ruined_members","member_lifecycle","circle_member_assignments","platform_role_grants"])
+    assert.deepEqual(after[table],before[table],table+" is preserved");
+  assert.equal(after.circle_staff_assignments.length,1);
 });

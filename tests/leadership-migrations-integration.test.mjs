@@ -176,4 +176,30 @@ test("full migration chain preserves funding, service departure, capacity approv
   assert.notEqual(moved.id, original.id);
   assert.equal((await db.query("select display_name from platform_roles where role_slug='circle_leader'")).rows[0].display_name, "Circle Supporter");
   assert.deepEqual((await db.query("select slug from membership_progression_levels where status='retired' order by slug")).rows.map(row => row.slug), ["author","builder","partner"]);
+  await t.test("an original founder serves under the complete schema without rewriting learning, legal, or billing evidence",async()=>{
+    const founder=await member(24),founders="e140cf3c-dd56-4164-b7e4-6c97fbd39d3e";
+    await place(founder,circleA);
+    await db.query("insert into circles(id,name,slug) values($1,'Original Founders','original-founders-fixture')",[founders]);
+    // Seed the legitimate pre-rollout primary history with both departure actor
+    // and time. Current production guards forbid new open primary founder seats.
+    await db.query(`insert into circle_member_assignments(member_id,circle_id,assigned_by_auth_user_id,assigned_at,ended_at,ended_by_auth_user_id,end_reason)
+      values($1,$2,$3,now()-interval '2 days',now()-interval '1 day',$3,'Historical transfer')`,[founder.memberId,founders,admin]);
+    const affiliation=await ops.addCircleAffiliation({actorAuthUserId:admin,memberId:founder.memberId,circleId:founders});
+    await ops.activateCircle({actorAuthUserId:admin,circleId:founders});
+    await ops.endMemberCircleAssignment({actorAuthUserId:admin,memberId:founder.memberId,circleId:founders,assignmentId:affiliation.id,lastSeatChoice:'archive'});
+    const enrollment=crypto.randomUUID();
+    await db.query("insert into foundation_enrollments(id,member_id,foundation_version_id,status,progress_percent) values($1,$2,$3,'in_progress',40.91)",[enrollment,founder.memberId,version]);
+    const evidence=async()=>Object.fromEntries(await Promise.all([
+      "member_lifecycle","foundation_enrollments","member_foundation_requirement_completions","membership_agreement_acceptances",
+      "member_onboardings","member_complimentary_grants","stripe_subscriptions"
+    ].map(async table=>[table,(await db.query(`select to_jsonb(evidence)::text as value from ${table} evidence where member_id=$1 order by to_jsonb(evidence)::text`,[founder.memberId])).rows])));
+    const before=await evidence();
+    await command({action:"ready",authUserId:founder.authUserId,circleId:circleA});
+    await command({action:"start",authUserId:founder.authUserId,circleId:circleA,temporary:false});
+    assert.deepEqual(await evidence(),before,"leadership approval must not manufacture completion or change existing evidence");
+    assert.equal((await db.query("select count(*)::int as n from circle_staff_assignments where auth_user_id=$1 and circle_id=$2 and ended_at is null",[founder.authUserId,circleA])).rows[0].n,1);
+    assert.equal((await db.query("select foundations_state from member_lifecycle where member_id=$1",[founder.memberId])).rows[0].foundations_state,"in_progress");
+    assert.equal((await db.query("select progress_percent,completed_at from foundation_enrollments where id=$1",[enrollment])).rows[0].completed_at,null);
+  });
+
 });

@@ -1031,6 +1031,7 @@ export async function getOpsCircleSummaries(
 }
 
 type CircleShaperMemberRow = {
+  original_founder: boolean;
   member_id: string;
   circle_id: string;
   name: string;
@@ -1064,6 +1065,7 @@ async function getCircleShaperMemberRows(
 ): Promise<CircleShaperMemberRow[]> {
   return tx<CircleShaperMemberRow[]>`
     select member.id as member_id, assignment.circle_id,
+      private.ruined_member_has_original_founder_history(member.id) as original_founder,
       coalesce(nullif(btrim(profile.preferred_name), ''), nullif(btrim(profile.display_name), ''),
         nullif(btrim(user_profile.display_name), ''), member.email) as name,
       coalesce(platform_user.email_normalized, member.email) as email,
@@ -1122,7 +1124,7 @@ function circleShaperMemberCandidate(row: CircleShaperMemberRow): OpsCircleShape
     unavailableReason = "Review this member’s previous operator access in Operators before restoring Circle Supporter access.";
   } else if (row.administrative_onboarding_state !== "completed") {
     unavailableReason = "This member needs to finish their membership entry first.";
-  } else if (row.foundations_state !== "completed") {
+  } else if (row.foundations_state !== "completed" && !row.original_founder) {
     unavailableReason = "This member needs to complete Foundations before serving as Circle Supporter.";
   } else if (!row.standing_eligible || (row.program_state !== "active" && row.program_state !== "onboarding")) {
     unavailableReason = "Review this member’s standing before assigning them as Circle Supporter.";

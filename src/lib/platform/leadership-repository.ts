@@ -37,7 +37,8 @@ async function requireEligibleSupporter(tx: postgres.TransactionSql, authUserId:
     join circles circle on circle.id = placement.circle_id
     where account.auth_user_id = ${authUserId}::uuid and account.status = 'active' and person.status = 'active'
       and lifecycle.account_state = 'active' and lifecycle.administrative_onboarding_state = 'completed'
-      and lifecycle.program_state in ('active','onboarding') and lifecycle.foundations_state = 'completed'
+      and lifecycle.program_state in ('active','onboarding')
+      and (lifecycle.foundations_state = 'completed' or private.ruined_member_has_original_founder_history(member.id))
       and (lifecycle.standing_state = 'active' or (lifecycle.standing_state = 'cancellation_requested' and lifecycle.cancellation_effective_at > statement_timestamp()))
       and ((coalesce(private.ruined_member_shared_billing_state(member.id), lifecycle.billing_state) = 'active'
         and member.membership_state = 'active') or private.ruined_member_has_complimentary_funding(member.id))
@@ -46,7 +47,7 @@ async function requireEligibleSupporter(tx: postgres.TransactionSql, authUserId:
       and placement.ended_at is null and placement.assigned_at <= statement_timestamp()
     for update of account, member, person, lifecycle, placement, circle
   `;
-  if (!rows[0]) throw new LeadershipRepositoryError("conflict", "Choose an active member of this Circle who has completed membership entry and Foundations. Supporter service does not include free membership.");
+  if (!rows[0]) throw new LeadershipRepositoryError("conflict", "Choose an active member of this Circle who has completed membership entry and Foundations, or an original founder with completed membership entry. Supporter service does not include free membership.");
 }
 
 async function startService(tx: postgres.TransactionSql, actor: string, authUserId: string, circleId: string, temporary: boolean, reason: string) {

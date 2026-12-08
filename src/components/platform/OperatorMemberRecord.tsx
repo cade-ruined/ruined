@@ -384,9 +384,8 @@ export default function OperatorMemberRecord({
             </div>
           </div>
         </div>
+        {access.roles.includes("ops_admin") ? <OperatorMemberCalendarInvitations key={header.memberId} memberId={header.memberId} preview={preview} /> : null}
       </section>
-
-      {access.roles.includes("ops_admin") ? <OperatorMemberCalendarInvitations key={header.memberId} memberId={header.memberId} preview={preview} /> : null}
 
       <section className="scroll-mt-36" id="community">
         <SectionHeading title="Community" />
