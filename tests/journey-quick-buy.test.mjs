@@ -6,9 +6,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseFragment } from "parse5";
 import ts from "typescript";
-import { compile } from "tailwindcss";
 import * as productColors from "../src/lib/store/product-colors.ts";
-import * as ranchCatalog from "../src/lib/store/ranch-catalog.js";
 
 const compiled = new Map();
 function load(path, dependencies, environment = {}) {
@@ -86,7 +84,6 @@ function fixture(item = product, add = () => 1, props = {}) {
   const Component = load("src/components/sequence/JourneyQuickBuy.tsx", {
     "@/lib/marketing/meta": { trackMetaAddToCart: (item, selected, quantity) => tracked.push({ item, selected, quantity }) },
     "@/lib/store/product-colors": productColors,
-    "@/lib/store/ranch-catalog": ranchCatalog,
     "@/components/store/ProductPrice": { default: ({ product, variant }) => React.createElement("span", null, variant?.price ?? product.price), StoreSaleNotice: () => null },
     react: hooks,
     "react/jsx-runtime": jsxRuntime,
@@ -144,7 +141,7 @@ test("walk quick buy sends the exact chosen variant and announces the product, c
 });
 
 test("changing color clears size and previous success feedback before another purchase", () => {
-  const view = fixture();
+  const view = fixture({ ...product, expectedShipDate: undefined });
   view.choose("Color", "Black");
   view.choose("Size", "S");
   view.button().props.onClick();
@@ -282,7 +279,7 @@ test("a bag failure keeps the selection, reports failure, and confirms only a su
   view.choose("Color", "Blue");
   view.choose("Size", "M");
   view.button().props.onClick();
-  assert.equal(content(view.button()), "Add to bag");
+  assert.equal(content(view.button()), "Preorder");
   assert.equal(view.announcement(), "");
   assert.match(content(view.find((node) => node.props.role === "alert")), /Couldn’t save to bag/);
   assert.equal(view.select("Color").props.value, "Blue");
@@ -345,198 +342,85 @@ test("quick-buy gestures stay local without canceling native controls or capturi
   }
 });
 
-test("the walk shelf renders three purchase panels beside product links and a full-catalog route", async () => {
-  const QuickBuy = load("src/components/sequence/JourneyQuickBuy.tsx", {
+const sizes = ["XS", "S", "M", "L", "XL", "2XL"];
+const dawson = {
+  id: "dawson-jacket", name: "Dawson Jacket", shopifyProductGid: "gid://shopify/Product/15596325962049",
+  price: "$199", code: "RU—001", expectedShipDate: "2027-04-30",
+  image: { url: "/dawson.webp", alt: "Dawson Jacket" },
+  options: [{ name: "Size", values: sizes }],
+  variants: sizes.map((size, i) => ({
+    ...variant(401 + i, "", size, size !== "XS", "199.00"), title: size,
+    selectedOptions: [{ name: "Size", value: size }], image: undefined,
+  })),
+};
+
+function renderWalkStore(products) {
+  const common = {
     "@/lib/store/product-colors": productColors,
-    "@/lib/store/ranch-catalog": ranchCatalog,
     "@/components/store/ProductPrice": { default: ({ product, variant }) => React.createElement("span", null, variant?.price ?? product.price), StoreSaleNotice: () => null },
     react: React,
     "react/jsx-runtime": jsxRuntime,
-    "@/components/store/bag-store": { useBag: () => ({ add() {} }) },
+  };
+  const QuickBuy = load("src/components/sequence/JourneyQuickBuy.tsx", {
+    ...common, "@/components/store/bag-store": { useBag: () => ({ add: () => assert.fail("Rendering cannot add to the bag") }) },
   }).default;
   const { JourneyStoreIndex } = load("src/components/sequence/JourneyIndexes.tsx", {
-    "@/lib/store/product-colors": productColors,
-    "@/lib/store/ranch-catalog": ranchCatalog,
-    "@/components/store/ProductPrice": { default: ({ product, variant }) => React.createElement("span", null, variant?.price ?? product.price), StoreSaleNotice: () => null },
-    react: React,
-    "react/jsx-runtime": jsxRuntime,
+    ...common,
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
     "next/image": { default: ({ src, alt }) => React.createElement("img", { src, alt }) },
     "@/data/navigation": { EXPLORE_ROOMS: [] },
-    "@/data/public-membership": { MEMBERSHIP_INTRO: {} },
     "@/lib/store/catalog": load("src/lib/store/catalog.ts", {}),
     "./JourneyQuickBuy": { default: QuickBuy },
-    "./JourneyPreviewVideo": { default: () => null },
   });
-  const items = Array.from({ length: 5 }, (_, index) => ({ ...product, id: `piece-${index + 1}`, name: `Piece ${index + 1}` }));
-  const dom = parseFragment(renderToStaticMarkup(React.createElement(JourneyStoreIndex, { products: items, catalogStatus: "ready" })));
-  const nodes = (node) => [node, ...(node.childNodes ?? []).flatMap(nodes)];
-  const attr = (node, name) => node.attrs?.find((attribute) => attribute.name === name)?.value;
-  const text = (node) => node.nodeName === "#text" ? node.value : (node.childNodes ?? []).map(text).join("");
-  const all = nodes(dom);
-  const cards = all.filter((node) => attr(node, "data-journey-product-card") !== undefined);
-  assert.equal(cards.length, 3);
-  assert.deepEqual(cards.map((node) => attr(node, "data-journey-product-card")), ["piece-1", "piece-2", "piece-3"]);
-  for (const card of cards) {
-    const children = nodes(card);
-    assert.equal(children.filter((node) => attr(node, "data-journey-quick-buy") !== undefined).length, 1);
-    assert.equal(children.filter((node) => node.tagName === "select").length, 2);
-    assert.equal(children.filter((node) => node.tagName === "button").length, 1);
-    const link = children.find((node) => node.tagName === "a");
-    assert.equal(attr(link, "href"), `/store/${attr(card, "data-journey-product-card")}`);
-    assert.equal(nodes(link).some((node) => ["select", "button"].includes(node.tagName)), false);
-  }
-  const heading = all.find((node) => node.tagName === "h2" && text(node) === "On the Rack");
-  assert.ok(heading);
-  const headingStyles = await compile("@tailwind utilities;");
-  const generatedHeadingCss = headingStyles.build(attr(heading, "class").split(/\s+/));
-  assert.match(generatedHeadingCss, /font-family: var\(--font-cadehandy2\) !important/, "The handwritten face must survive the site's important global heading rule");
-  assert.match(generatedHeadingCss, /white-space: nowrap/);
-  for (const narrowItems of [[], [items[0]]]) {
-    const narrowDom = parseFragment(renderToStaticMarkup(React.createElement(JourneyStoreIndex, { products: narrowItems })));
-    const narrowHeading = nodes(narrowDom).find((node) => node.tagName === "h2" && text(node) === "On the Rack");
-    const narrowCss = headingStyles.build(attr(narrowHeading, "class").split(/\s+/));
-    assert.match(narrowCss, /font-size: 1\.375rem/, "Zero- and one-product shelves use smaller lettering inside their 18rem width");
-    assert.match(narrowCss, /white-space: nowrap/);
-  }
-  const catalogLink = all.find((node) => node.tagName === "a" && attr(node, "href") === "/store");
-  assert.match(text(catalogLink), /Off the Rack/);
-  assert.match(attr(catalogLink, "aria-label"), /full catalog/);
-});
+  return parseFragment(renderToStaticMarkup(React.createElement(JourneyStoreIndex, { products, catalogStatus: "ready" })));
+}
 
-test("an overflowing rack keeps product gestures out of the walk without taking over native actions", () => {
-  const quickBuy = fixture();
-  const { JourneyStoreIndex } = load("src/components/sequence/JourneyIndexes.tsx", {
-    "@/lib/store/product-colors": productColors,
-    "@/lib/store/ranch-catalog": ranchCatalog,
-    "@/components/store/ProductPrice": { default: ({ product, variant }) => React.createElement("span", null, variant?.price ?? product.price), StoreSaleNotice: () => null },
-    react: React,
-    "react/jsx-runtime": jsxRuntime,
-    "next/link": { default: "a" },
-    "next/image": { default: "img" },
-    "@/data/navigation": { EXPLORE_ROOMS: [] },
-    "@/data/public-membership": { MEMBERSHIP_INTRO: {} },
-    "@/lib/store/catalog": load("src/lib/store/catalog.ts", {}),
-    "./JourneyQuickBuy": { default: () => quickBuy.render() },
-    "./JourneyPreviewVideo": { default: () => null },
-  });
-  const shelf = JourneyStoreIndex({ products: [product, { ...product, id: "another-piece" }] });
-  const rack = elements(shelf).find((node) => node.props["data-journey-rack"] !== undefined);
-  assert.ok(rack);
-  const link = elements(rack).find((node) => node.type === "a");
-  assert.equal(link.props.href, "/store/script-hoodie");
+const nodes = (node) => [node, ...(node.childNodes ?? []).flatMap(nodes)];
+const attr = (node, name) => node.attrs?.find((attribute) => attribute.name === name)?.value;
 
-  for (const [scrollWidth, clientWidth, expectedStops] of [[860, 340, 1], [340, 340, 0]]) {
-    let stops = 0;
-    let nativeActionCancelled = false;
-    let captured = false;
-    rack.props.onPointerDown({
-      currentTarget: {
-        scrollWidth,
-        clientWidth,
-        setPointerCapture() { captured = true; },
-      },
-      target: link,
-      stopPropagation() { stops += 1; },
-      preventDefault() { nativeActionCancelled = true; },
-    });
-    assert.equal(stops, expectedStops, "Only an overflowing rack owns gestures that begin on its products");
-    assert.equal(nativeActionCancelled, false, "The browser must retain native scrolling, zooming, and taps");
-    assert.equal(captured, false, "The rack must not capture the gesture away from native product controls");
-  }
-  for (const handler of ["onClick", "onClickCapture", "onPointerDownCapture", "onChangeCapture"]) {
-    assert.equal(rack.props[handler], undefined, "The rail must not intercept product navigation or purchase actions");
-  }
-  quickBuy.choose("Color", "Blue");
-  quickBuy.choose("Size", "M");
-  quickBuy.button().props.onClick();
-  assert.equal(quickBuy.calls[0].variantId, "gid://shopify/ProductVariant/105");
-});
-
-test("On the Rack features Blue, the women's script crop, and the Crest polo in the requested order", () => {
-  const QuickBuy = load("src/components/sequence/JourneyQuickBuy.tsx", {
-    "@/lib/store/product-colors": productColors,
-    "@/lib/store/ranch-catalog": ranchCatalog,
-    "@/components/store/ProductPrice": { default: ({ product, variant }) => React.createElement("span", null, variant?.price ?? product.price), StoreSaleNotice: () => null },
-    react: React,
-    "react/jsx-runtime": jsxRuntime,
-    "@/components/store/bag-store": { useBag: () => ({ add() {} }) },
-  }).default;
-  const { JourneyStoreIndex } = load("src/components/sequence/JourneyIndexes.tsx", {
-    "@/lib/store/product-colors": productColors,
-    "@/lib/store/ranch-catalog": ranchCatalog,
-    "@/components/store/ProductPrice": { default: ({ product, variant }) => React.createElement("span", null, variant?.price ?? product.price), StoreSaleNotice: () => null },
-    react: React,
-    "react/jsx-runtime": jsxRuntime,
-    "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
-    "next/image": { default: ({ src, alt }) => React.createElement("img", { src, alt }) },
-    "@/data/navigation": { EXPLORE_ROOMS: [] },
-    "@/data/public-membership": { MEMBERSHIP_INTRO: {} },
-    "@/lib/store/catalog": load("src/lib/store/catalog.ts", {}),
-    "./JourneyQuickBuy": { default: QuickBuy },
-    "./JourneyPreviewVideo": { default: () => null },
-  });
-  const photo = (color, view) => ({ url: `/SundayClothes-${color}Hoodie${view}.png`, alt: "Sunday Clothes Hoodie" });
-  const hoodie = {
-    ...product, id: "sunday-clothes-hoodie", name: "Sunday Clothes Hoodie", price: "$96",
-    image: photo("Black", "Front"),
-    images: [photo("Black", "Front"), photo("Black", "Back"), photo("Blue", "Front"), photo("Blue", "Back")],
-    options: [{ name: "Color", values: ["Black", "Blue"] }, { name: "Size", values: ["S", "M"] }],
-    variants: [
-      { ...variant(401, "Black", "S", true, "96.00"), image: photo("Black", "Front") },
-      { ...variant(402, "Blue", "S", true, "96.00"), image: photo("Blue", "Front") },
-      { ...variant(403, "Blue", "M", true, "96.00"), image: photo("Blue", "Front") },
-    ],
-  };
-  const tee = (id, name, color) => ({
-    ...product, id, name, image: { url: `/${id}.png`, alt: name },
-    options: [{ name: "Color", values: [color] }, { name: "Size", values: ["S", "M"] }],
-    variants: [variant(`${id}-S`, color, "S"), variant(`${id}-M`, color, "M")],
-  });
-  const womensCrop = tee("womens-crop-tee", "Women's Crop Tee", "Grey");
-  const mensLessPermanent = tee("mens-less-permanent-tee", "Men's Less Permanent Tee", "Pale Khaki");
-  const crestPolo = {
-    ...product, id: "long-sleeve-crest-polo", name: "Long sleeve Crest Polo", price: "$84",
-    image: { url: "/CrestPolo.png", alt: "Long sleeve Crest Polo" }, images: [],
-    options: [{ name: "Size", values: ["S", "M", "L", "XL", "2XL"] }],
-    variants: ["S", "M", "L", "XL", "2XL"].map((size, index) => ({
-      ...variant(501 + index, "", size, true, "84.00"), title: size,
-      selectedOptions: [{ name: "Size", value: size }], image: undefined,
-    })),
-  };
-  const items = [
-    { ...product, id: "ruined-hoodie", name: "Ruined Hoodie" },
-    tee("womens-less-permanent-crop-tee", "Women's Less Permanent Crop Tee", "White"),
-    mensLessPermanent, crestPolo, womensCrop, hoodie,
-  ];
+test("the walk offers one size selector for the published Dawson and keeps both links separate from purchase controls", () => {
+  const items = [product, dawson, { ...product, id: "womens-crop-tee" }];
   const before = structuredClone(items);
-  const dom = parseFragment(renderToStaticMarkup(React.createElement(JourneyStoreIndex, { products: items, catalogStatus: "ready" })));
-  const nodes = (node) => [node, ...(node.childNodes ?? []).flatMap(nodes)];
-  const attr = (node, name) => node.attrs?.find((attribute) => attribute.name === name)?.value;
-  const cards = nodes(dom).filter((node) => attr(node, "data-journey-product-card") !== undefined);
-  assert.deepEqual(cards.map((node) => attr(node, "data-journey-product-card")), [
-    "sunday-clothes-hoodie", "womens-crop-tee", "long-sleeve-crest-polo",
-  ]);
-  const expectedHrefs = ["/store/sunday-clothes-hoodie?color=Blue", "/store/womens-crop-tee", "/store/long-sleeve-crest-polo"];
-  for (const [index, card] of cards.entries()) {
-    const children = nodes(card);
-    assert.equal(children.filter((node) => attr(node, "data-journey-quick-buy") !== undefined).length, 1);
-    assert.equal(children.filter((node) => node.tagName === "select").length, 1, "Each featured garment requires only a size choice");
-    assert.equal(children.filter((node) => node.tagName === "button").length, 1);
-    const link = children.find((node) => node.tagName === "a");
-    assert.equal(attr(link, "href"), expectedHrefs[index]);
-    assert.equal(nodes(link).some((node) => ["select", "button"].includes(node.tagName)), false);
-  }
-  assert.deepEqual(nodes(cards[0]).filter((node) => node.tagName === "img").map((node) => attr(node, "src")), [
-    "/SundayClothes-BlueHoodieFront.png", "/SundayClothes-BlueHoodieBack.png",
-  ]);
-  assert.deepEqual(nodes(cards[2]).filter((node) => node.tagName === "img").map((node) => attr(node, "src")), ["/CrestPolo.png"]);
-  const bluePurchase = fixture(hoodie, () => 1, { color: "Blue" });
-  bluePurchase.choose("Size", "M");
-  bluePurchase.button().props.onClick();
-  assert.equal(bluePurchase.calls[0].variantId, "gid://shopify/ProductVariant/403");
-  assert.equal(bluePurchase.calls[0].image.url, "/SundayClothes-BlueHoodieFront.png");
-  assert.deepEqual(items, before, "Featuring products must not reorder or narrow the canonical catalog input");
+  const all = nodes(renderWalkStore(items));
+  assert.deepEqual(all.map((node) => attr(node, "data-journey-quick-buy")).filter(Boolean), [dawson.id]);
+  const links = all.filter((node) => node.tagName === "a");
+  assert.deepEqual(links.map((link) => attr(link, "href")).sort(), ["/store", "/store/dawson-jacket"]);
+  for (const link of links) assert.ok(!nodes(link).some((node) => ["select", "button"].includes(node.tagName)));
+  assert.equal(all.filter((node) => node.tagName === "select").length, 1);
+  const options = all.filter((node) => node.tagName === "option" && attr(node, "value"));
+  assert.deepEqual(options.map((node) => attr(node, "value")), sizes);
+  assert.deepEqual(options.filter((node) => attr(node, "disabled") !== undefined).map((node) => attr(node, "value")), ["XS"]);
+  const buttons = all.filter((node) => node.tagName === "button");
+  assert.equal(buttons.length, 1);
+  assert.equal(buttons[0].childNodes[0].value, "Preorder");
+  assert.ok(attr(buttons[0], "disabled") !== undefined, "Choose a size before adding a preorder");
+  assert.deepEqual(items, before);
+});
+
+test("the Dawson preview and sold-out state cannot accept a new order", () => {
+  const soldOut = { ...dawson, variants: dawson.variants.map((item) => ({ ...item, available: false })) };
+  const controls = (products) => nodes(renderWalkStore(products)).filter((node) => ["select", "button"].includes(node.tagName));
+  assert.deepEqual(controls([product]), []);
+  assert.ok(controls([product, soldOut]).every((node) => attr(node, "disabled") !== undefined));
+});
+
+test("a Dawson preorder carries the chosen size, price, image and expected ship date to the bag", () => {
+  const view = fixture(dawson);
+  view.choose("Size", "XS");
+  view.button().props.onClick();
+  assert.deepEqual(view.calls, []);
+  view.choose("Size", "2XL");
+  view.button().props.onClick();
+  assert.equal(view.calls.length, 1);
+  const [line] = view.calls;
+  assert.equal(line.productId, dawson.id);
+  assert.equal(line.variantId, "gid://shopify/ProductVariant/406");
+  assert.deepEqual(line.selectedOptions, [{ name: "Size", value: "2XL" }]);
+  assert.equal(line.unitPrice, "$199");
+  assert.equal(line.priceAmount, "199.00");
+  assert.equal(line.expectedShipDate, "2027-04-30");
+  assert.deepEqual(line.image, dawson.image);
+  assert.equal(view.announcement(), "Dawson Jacket, 2XL added to bag.");
 });
 
 test("quick buy reports the exact added variant once and never reports a failed bag write", () => {

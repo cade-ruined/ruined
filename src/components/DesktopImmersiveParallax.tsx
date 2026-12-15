@@ -783,10 +783,7 @@ export default function DesktopImmersiveParallax({
           departureBand={lobbyDepartureB}
           room={EXPLORE_ROOMS[0]}
         >
-          <JourneyLobbyIndex
-            events={EVENTS}
-            products={products}
-          />
+          <JourneyLobbyIndex products={products} />
         </LobbyOpeningOverlay>
       )}
 

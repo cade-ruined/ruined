@@ -68,12 +68,10 @@ const { default: ProductPurchase } = await compile("src/components/store/Product
   "./ProductSurface.module.css": { default: {} },
   "./bag-store": { useBag: () => ({ add: () => assert.fail("Rendering cannot add a bag item") }), isShopifyVariantId: (id) => id.startsWith("gid://shopify/ProductVariant/") },
 });
-const { JourneyStoreIndex, JourneyLobbyIndex } = await compile("src/components/sequence/JourneyIndexes.tsx", {
+const { JourneyStoreIndex } = await compile("src/components/sequence/JourneyIndexes.tsx", {
   ...uiDependencies,
-  "./JourneyQuickBuy": { default: () => null },
-  "./JourneyPreviewVideo": { default: () => null },
+  "./JourneyQuickBuy": { default: () => assert.fail("An unpublished feature cannot be purchased") },
   "@/data/navigation": { EXPLORE_ROOMS: [] },
-  "@/data/public-membership": { MEMBERSHIP_LINKS: { signUp: "https://members.theruinedproject.com/membership" }, MEMBERSHIP_INTRO: { image: "/members.webp", alt: "Members" } },
 });
 
 test("catalog differentiates missing configuration, successful empty reads, and available products", async () => {
@@ -196,19 +194,12 @@ test("the walk store receives an honest state and provides a direct catalog reco
   assert.doesNotMatch(empty, /couldn’t load/);
 });
 
-test("an empty lobby catalog leaves membership and social links without a stale product promotion", () => {
-  const html = renderToStaticMarkup(React.createElement(JourneyLobbyIndex, { events: [], products: [] }));
-  assert.doesNotMatch(html, /BYOB Tank|BYOB_Tee_Product|\$32|Ships September/);
-  assert.match(html, /Explore memberships/);
-  assert.match(html, /Meet the Cast/);
-});
-
-test("the lobby store collage uses live images and links to the full catalog", () => {
-  const products = ["ruined-hoodie", "ruined-tee", "womens-crop-tee", "mens-distressed-crop-tee"].map((id) => ({
-    ...product, id, name: id, image: { url: `/${id}.webp`, alt: id },
-  }));
-  const html = renderToStaticMarkup(React.createElement(JourneyLobbyIndex, { events: [], products }));
+test("the Store scene previews the jacket without a purchase link when only other pieces are available", () => {
+  const html = renderToStaticMarkup(React.createElement(JourneyStoreIndex, { products: [product], catalogStatus: "ready" }));
+  assert.match(html, /Dawson Jacket/i);
+  assert.match(html, /Preorders coming soon.*April 2027/);
+  assert.match(html, /preorder minimum.*full refund/i);
+  assert.match(html, /Thank you for supporting our small business/i);
   assert.match(html, /href="\/store"/);
-  for (const { image } of products) assert.ok(html.includes(`src="${image.url}"`));
-  assert.doesNotMatch(html, /href="\/store\/byob-tank"|BYOB_Tee_Product|Ships September/);
+  assert.doesNotMatch(html, /href="\/store\/|BYOB Tank|Sold out|Add to bag|couldn’t load|No pieces listed/);
 });

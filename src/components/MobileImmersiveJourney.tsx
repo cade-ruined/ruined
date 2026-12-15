@@ -666,11 +666,7 @@ export default function MobileImmersiveJourney({
 
   const activeSceneId = MOBILE_SCENE_IDS[activeIndex];
   const roomSelections: readonly ReactNode[] = [
-    <JourneyLobbyIndex
-      key="lobby-selections"
-      events={EVENTS}
-      products={products}
-    />,
+    <JourneyLobbyIndex key="lobby-selections" products={products} />,
     <JourneyStoreIndex key="store-selections" products={products} catalogStatus={catalogStatus} />,
     <JourneyAboutStatement
       key="about-statement"
@@ -834,6 +830,7 @@ export default function MobileImmersiveJourney({
           outline-offset: -2px;
         }
 
+        .ruined-mobile-journey[data-stage-enabled][data-active-scene="store"],
         .ruined-mobile-journey[data-stage-enabled][data-active-scene="members"] {
           touch-action: pan-y pinch-zoom;
         }
@@ -1172,6 +1169,13 @@ export default function MobileImmersiveJourney({
 
           .ruined-mobile-closing__footer {
             padding-top: 1.5rem;
+          }
+        }
+
+        @media (max-height: 535px) {
+          .ruined-mobile-scene[data-scene-id="store"] .ruined-mobile-scene__selection,
+          .ruined-mobile-scene[data-scene-id="top"] .ruined-mobile-scene__selection {
+            max-width: 40rem;
           }
         }
 

@@ -1,0 +1,180 @@
+/* One campaign in two rooms. Keep the storefront visible above the feature. */
+.dawson-feature,
+.dawson-store {
+  display: block;
+  width: min(100%, 48rem);
+  margin-inline: auto;
+  color: var(--color-bone);
+  font-family: var(--font-body);
+}
+
+.dawson-feature,
+.dawson-detail {
+  display: grid;
+  grid-template-columns: 54% 1fr;
+  background: #171512;
+  box-shadow: 0 16px 36px #0004;
+}
+
+.dawson-feature:focus-visible,
+.dawson-store a:focus-visible {
+  outline: 2px solid var(--color-highlight);
+  outline-offset: 4px;
+}
+
+.dawson-cover {
+  position: relative;
+  overflow: hidden;
+  min-height: clamp(12rem, 29svh, 16rem);
+}
+
+.dawson-cover img,
+.dawson-photos img {
+  object-fit: cover;
+  object-position: 50% 45%;
+}
+
+.dawson-caption,
+.dawson-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+
+.dawson-caption,
+.dawson-copy {
+  padding: clamp(1.25rem, 2.25vw, 2rem);
+}
+
+.dawson-edition {
+  font-size: .625rem;
+  line-height: 1.35;
+  letter-spacing: .16em;
+  font-weight: 650;
+  color: var(--color-highlight);
+  text-transform: uppercase;
+  margin-bottom: .875rem;
+}
+
+.dawson-name {
+  font-family: var(--font-display);
+  font-size: clamp(1.875rem, 4.5vw, 2.875rem);
+  letter-spacing: -.04em;
+  word-spacing: .04em;
+  line-height: 1.05;
+  font-weight: 500;
+}
+
+.dawson-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .25rem .75rem;
+  font-size: .8375rem;
+  margin-top: .625rem;
+}
+
+.dawson-meta > span:last-child:not(:only-child) {
+  color: #d0c9bd;
+  font-size: .8125rem;
+}
+
+.dawson-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: .875rem;
+  font-weight: 600;
+  padding-top: .875rem;
+  margin-top: clamp(1rem, 3.5svh, 2rem);
+  border-top: 1px solid #e5e0d54d;
+}
+
+.dawson-action span {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.dawson-feature:hover .dawson-action,
+.dawson-store a:hover { color: var(--color-highlight); }
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .dawson-cover img { transition: transform .6s ease; }
+  .dawson-feature:hover img { transform: scale(1.035); }
+}
+
+.dawson-detail { grid-template-columns: 50% 1fr; }
+.dawson-photos { display: grid; grid-template-columns: 55% 45%; grid-template-rows: minmax(0, 1fr); min-height: 0; }
+.dawson-photos img { height: 100%; width: 100%; min-height: 0; min-width: 0; }
+.dawson-info { font-size: .8125rem; line-height: 1.45; }
+.dawson-info .dawson-name { font-size: clamp(1.75rem, 3.7vw, 2.375rem); }
+.dawson-info .dawson-name span { font: 400 .6em var(--font-body); }
+.dawson-cut { color: #d0c9bd; margin-top: .875rem; }
+.dawson-terms { margin-top: .875rem; }
+.dawson-terms p:first-child { color: var(--color-highlight); font-weight: 550; text-wrap: balance; }
+.dawson-terms span { white-space: nowrap; }
+.dawson-terms p + p { margin-top: .35rem; }
+.dawson-browse {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: .75rem;
+  margin-top: .5rem;
+  font-size: .8125rem;
+  color: white;
+}
+.dawson-browse a, .dawson-browse [data-catalog-status] {
+  padding: .75rem 1rem;
+  background: #171512;
+}
+.dawson-browse a { flex-shrink: 0; min-height: 44px; }
+
+@media (max-width: 700px), (max-height: 535px) {
+  .dawson-feature, .dawson-store { width: min(100%, 26rem); }
+  .dawson-feature, .dawson-detail { grid-template-columns: 1fr; }
+  .dawson-cover { min-height: 0; height: min(24svh, 54vw); }
+  .dawson-caption, .dawson-copy { padding: 1rem 1.2rem; }
+  .dawson-edition { margin-bottom: .5rem; }
+  .dawson-name { font-size: clamp(1.8rem, 8.8vw, 2.5rem); }
+  .dawson-meta { margin-top: .375rem; }
+  .dawson-action { margin-top: .875rem; padding-top: .75rem; }
+  .dawson-photos { height: min(27svh, 56vw); }
+  .dawson-cut, .dawson-terms { margin-top: .625rem; }
+  .dawson-browse { font-size: .75rem; gap: 0; background: #171512; }
+  .dawson-browse a { margin-left: auto; }
+}
+
+@media (max-height: 690px) {
+  .dawson-cut { display: none; }
+  .dawson-copy { padding: .875rem 1rem; }
+  .dawson-info { font-size: .78rem; }
+  .dawson-store { max-height: calc(100svh - 11.5rem - env(safe-area-inset-bottom, 0px)); overflow-y: auto; }
+}
+
+@media (max-height: 690px) and (max-width: 700px) {
+  .dawson-photos { height: max(5rem, calc(100svh - 31rem)); }
+}
+
+@media (max-height: 535px) {
+  .dawson-feature, .dawson-store { width: 100%; max-width: 40rem; }
+  .dawson-feature { grid-template-columns: 40% 1fr; }
+  .dawson-caption { padding: .75rem; }
+  .dawson-cover { height: 100%; }
+  .dawson-name, .dawson-info .dawson-name { font-size: 1.55rem; }
+  .dawson-meta, .dawson-meta > span:last-child:not(:only-child) { font-size: .72rem; }
+  .dawson-action { margin-top: .5rem; padding-top: .4rem; }
+  .dawson-detail { grid-template-columns: 30% 1fr; }
+  .dawson-photos { display: block; height: auto; position: relative; }
+  .dawson-photos img:first-child { position: absolute; inset: 0; }
+  .dawson-photos img + img { display: none; }
+  .dawson-copy { padding: .625rem .875rem; }
+  .dawson-terms { margin-top: .375rem; }
+  .dawson-browse { margin-top: 0; }
+  .dawson-browse a { padding-block: .625rem; }
+}
+
+@media (max-height: 535px) and (max-width: 480px) {
+  .dawson-detail { grid-template-columns: 1fr; }
+  .dawson-photos { display: none; }
+}
