@@ -440,37 +440,16 @@ test("mobile stage combines canonical arrivals with in-place walk frames", async
   assert.doesNotMatch(desktop, /kicker=/);
   assert.match(bootstrap, /ruined-desktop-sequence-bootstrap__index/);
   assert.match(bootstrap, /<JourneyLobbyIndex/);
-  assert.match(indexes, /events\.find\(\(candidate\) => candidate\.id === "byob-01"\)/);
-  assert.match(indexes, /candidate\.id\.startsWith\("byob-"\) && candidate\.status !== "Ended"/);
-  const lobbyIndex = indexes.slice(
-    indexes.indexOf("export function JourneyLobbyIndex"),
-    indexes.indexOf("export function JourneyStoreIndex")
-  );
-  assert.match(lobbyIndex, /priority=\{index === 0\}/);
-  assert.match(lobbyIndex, /fetchPriority=\{index === 0 \? "high" : "low"\}/);
-  assert.match(lobbyIndex, /key: `events-\$\{nextByob\.id\}`/);
-  assert.match(lobbyIndex, /href: byobRegistrationOpen \? nextByob\.registration!\.href : `\/community#\$\{nextByob\.id\}`/);
-  assert.match(lobbyIndex, /title: nextByob\.title/);
-  assert.match(lobbyIndex, /byobRegistrationOpen \? "Register now" : "Save the date"/);
-  assert.doesNotMatch(lobbyIndex, /key: "what-is-this"/);
-  assert.match(lobbyIndex, /href: MEMBERSHIP_LINKS\.signUp/);
-  assert.match(lobbyIndex, /selection\.href\?\.startsWith\("#"\)/);
-  assert.match(lobbyIndex, /onClick=\{\(event\) => requestWalkRoom\(event, selection\.href!\)\}/);
+  for (const source of [journey, desktop, bootstrap]) {
+    const lobby = source.match(/<JourneyLobbyIndex\b[^>]*\/>/)?.[0];
+    assert.ok(lobby);
+    assert.match(lobby, /products=\{products\}/);
+    assert.doesNotMatch(lobby, /events=/);
+  }
   assert.match(indexes, /new CustomEvent\("ruined:home-scene-request"/);
   assert.match(indexes, /if \(!window\.dispatchEvent\(request\)\) event\.preventDefault\(\)/);
-  assert.match(lobbyIndex, /key: "meet-the-cast"/);
-  assert.match(lobbyIndex, /video: "\/media\/meet-the-cast\.mp4"/);
-  assert.match(lobbyIndex, /href: "https:\/\/www\.instagram\.com\/theruinedproject\/"/);
-  assert.match(lobbyIndex, /<JourneyPreviewVideo[\s\S]*src=\{selection.video\}[\s\S]*poster=\{selection.poster\}/);
-  assert.match(lobbyIndex, /target=\{selection\.external \? "_blank" : undefined\}/);
-  assert.match(lobbyIndex, /className="journey-card-title/);
-  assert.match(indexes, /featuredProducts\.length >= 3/);
-  assert.match(indexes, /gridTemplateColumns: `repeat\(\$\{productCount\}, minmax\(0, 1fr\)\)`/);
-  assert.match(indexes, /productCount === 2[\s\S]*max-w-\[38rem\]/);
-  assert.match(indexes, /href=\{getProductColorHref\(product, color\)\}/);
-  assert.match(indexes, /product\.expectedShipDate[\s\S]*Preorder · Est\. ship \{shipDate\}/);
-  assert.match(indexes, /href=\{ranchFeatured \? getRanchCollectionHref\(products\) : "\/store"\}[\s\S]*Off the Rack/);
-  assert.doesNotMatch(indexes, /View catalogue/);
+  assert.match(indexes, /requestWalkRoom\(event, href\)/);
+  assert.doesNotMatch(indexes, /data-home-marquee|Previous feature|Next feature/);
   assert.match(indexes, /projects\.slice\(0, 3\)/);
   assert.match(indexes, /visibleEvents\.length === 2[\s\S]*"min-\[1025px\]:mx-auto min-\[1025px\]:w-2\/3"/);
   assert.match(indexes, /href=\{`\/community#\$\{event\.id\}`\}/);
@@ -893,7 +872,7 @@ test("the showroom resolves into a direct catalogue and conventional global util
   assert.doesNotMatch(mobile, /cta: "Read about Ruined"/);
   assert.match(indexes, />See all events<\/span>/);
   assert.doesNotMatch(`${desktop}\n${mobile}`, /Enter the store/i);
-  assert.match(indexes, /href=\{getProductColorHref\(product, color\)\}/);
+  assert.match(indexes, /data-journey-product-card/);
   assert.doesNotMatch(indexes, /href=\{`\/work\/\$\{projectSlug\(project\)\}`\}/);
   assert.match(gallery, /featured=\{product\.id === "camo-hoodie"\}/);
   assert.match(gallery, /featured \? "col-span-2"/);

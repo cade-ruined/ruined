@@ -180,7 +180,7 @@ export default function JourneyQuickBuy({ product, color }: { product: Product; 
           onClick={addSelectedVariant}
           className={`min-h-11 border border-white bg-white px-1.5 py-2 font-sans text-xs font-semibold text-black transition-colors hover:border-[var(--color-poster)] hover:bg-[var(--color-poster)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:border-white/20 disabled:bg-transparent disabled:text-white/40 ${choices.length % 2 === 0 ? "col-span-2" : ""}`}
         >
-          {soldOut ? "Sold out" : added ? "Added ✓" : "Add to bag"}
+          {soldOut ? "Sold out" : added ? "Added ✓" : product.expectedShipDate ? "Preorder" : "Add to bag"}
         </button>
       </div>
       <span aria-live="polite" className="sr-only">

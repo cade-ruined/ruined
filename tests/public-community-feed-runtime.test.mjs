@@ -246,7 +246,8 @@ test("search consumes authoritative listings and does not resurrect archived def
 });
 
 test("all public entry points use the canonical source, without operator access or write dependencies", async () => {
-  for (const path of ["src/components/ImmersiveParallax.tsx", "src/components/DesktopImmersiveParallax.tsx", "src/components/MobileImmersiveJourney.tsx", "src/components/events/EventsIndex.tsx"]) {
+  assert.doesNotMatch(await source("src/components/ImmersiveParallax.tsx"), /usePublicEvents|import \{ EVENTS/);
+  for (const path of ["src/components/DesktopImmersiveParallax.tsx", "src/components/MobileImmersiveJourney.tsx", "src/components/events/EventsIndex.tsx"]) {
     const code = await source(path);
     assert.match(code, /usePublicEvents\(/);
     assert.doesNotMatch(code, /import \{ EVENTS/);

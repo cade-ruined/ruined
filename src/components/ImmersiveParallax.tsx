@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import Link from "next/link";
-import { usePublicEvents } from "@/lib/events/use-public-events";
 import type { Product } from "@/data/products";
 import type { CatalogStatus } from "@/lib/store/catalog";
 import { JourneyLobbyIndex } from "@/components/sequence/JourneyIndexes";
@@ -99,7 +98,6 @@ export default function ImmersiveParallax({
   products: Product[];
   catalogStatus?: CatalogStatus;
 }) {
-  const EVENTS = usePublicEvents();
   const desktopEligible = useSyncExternalStore(
     subscribeToDesktopExperience,
     getDesktopExperienceSnapshot,
@@ -299,10 +297,7 @@ export default function ImmersiveParallax({
           </h1>
           <div className="ruined-desktop-sequence-bootstrap__index">
             <h2 className="sr-only">{EXPLORE_ROOMS[0].headline}</h2>
-            <JourneyLobbyIndex
-              events={EVENTS}
-              products={products}
-            />
+            <JourneyLobbyIndex products={products} />
           </div>
         </section>
       </>
