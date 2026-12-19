@@ -9,6 +9,13 @@ import { taggedSqlBridge } from "./postgres-fragments.mjs";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(import.meta.url);
 export const read = path => readFileSync(resolve(root, path), "utf8");
+export async function installMemberSmsFounderHistory(db) {
+  const migration = read("db/migrations/20261208230113_original_founder_supporter_eligibility.sql");
+  const start = migration.indexOf("create function private.ruined_member_has_original_founder_history(");
+  const end = migration.indexOf("$$;", start);
+  assert.ok(start >= 0 && end > start);
+  await db.exec(migration.slice(start, end + 3));
+}
 export const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 export const sid = n => `SM${String(n).padStart(32, "0")}`;
 export const configuration = () => ({

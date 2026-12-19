@@ -4,11 +4,10 @@ import { canonicalCallMeetUrl } from "@/lib/google/meet-url";
 import { createHash } from "node:crypto";
 import type { TransactionSql } from "postgres";
 import { getApplicationDatabase } from "@/lib/database/server";
-import { getStandingFounderInvitationEnrolledAt, memberEligibleForExperienceSnapshot,
-  memberEligibleForExperienceWithoutStandingInvitation } from "@/lib/platform/experience-member-access";
+import { memberEligibleForExperienceWithoutStandingInvitation } from "@/lib/platform/experience-member-access";
 import { googleCommunicationLivemode, googleCommunicationUrlFromMetadata } from "@/lib/google/communications";
 import { acceptedMemberSmsConsentSql } from "@/lib/membership/member-sms-consent";
-import { memberSmsFundedEligibilitySql } from "./member-sms-eligibility";
+import { memberSmsFundedEligibilitySql, memberSmsReminderEventSql, memberSmsReminderRecipientSql } from "./member-sms-eligibility";
 import { requireAdminEmailActor } from "./admin-email-repository";
 import { AdminEmailError } from "./admin-email-model";
 import { readMemberSmsConfiguration } from "./member-sms-config";
@@ -44,9 +43,8 @@ export function parseMemberSmsHistoryCursor(value?: string | null): { createdAt:
 }
 
 type Member = { memberId: string; personId: string; name: string; phone: string; sharedPhone: boolean;
-  consentId: string; acceptedAt: Date | string; confirmationWindowAllowed: boolean; fundedEligible: boolean; total: number; eligibleTotal: number };
+  consentId: string; acceptedAt: Date | string; confirmationWindowAllowed: boolean; reminderEligible: boolean; total: number; eligibleTotal: number };
 type Event = { id: string; title: string; startsAt: Date | string; timeZone: string; foundations01: boolean;
-  track: string | null;
   templateId?: "call_reminder" | "foundations_01" | "day_before";
   confirmationWindowAllowed?: boolean;
   visibility: string; registration_mode: string; circle_id: string | null; block_id: string | null; progression_level_slug: string | null; meetings: unknown[] | null };
@@ -72,7 +70,7 @@ async function readMembers(tx: TransactionSql): Promise<Member[]> {
       exists(select 1 from person_private_profiles other where other.mobile_e164=profile.mobile_e164 and other.person_id<>member.person_id) as "sharedPhone",
       sms_decision.id::text as "consentId",sms_decision.accepted_at as "acceptedAt",
       sms_decision.accepted_at >= (select effective_at from private.member_sms_templates where id='opt_in_confirmation') as "confirmationWindowAllowed",
-      ${memberSmsFundedEligibilitySql(tx,tx`member.id`)} as "fundedEligible",count(*) over()::int as total,
+      (${memberSmsFundedEligibilitySql(tx,tx`member.id`)} and ${memberSmsReminderRecipientSql(tx,tx`member.id`)}) as "reminderEligible",count(*) over()::int as total,
       count(*) filter(where ${memberSmsFundedEligibilitySql(tx,tx`member.id`)}) over()::int as "eligibleTotal"
     from ruined_members member join member_lifecycle lifecycle on lifecycle.member_id=member.id
     join person_private_profiles profile on profile.person_id=member.person_id
@@ -88,7 +86,7 @@ async function readMembers(tx: TransactionSql): Promise<Member[]> {
 }
 async function readEvents(tx: TransactionSql, now: string, horizonEnd: string, activatedAt: string): Promise<Event[]> {
   return tx<Event[]>`select event.id,event.title,event.starts_at as "startsAt",event.timezone as "timeZone",
-      template.id as "templateId",binding.track,
+      template.id as "templateId",
       event.starts_at-make_interval(mins=>template.notice_minutes)>=(select effective_at from private.member_sms_templates where id='opt_in_confirmation') as "confirmationWindowAllowed",
       coalesce(binding.kind='foundations_01',false) as "foundations01",event.visibility,event.registration_mode,event.circle_id,event.block_id,event.progression_level_slug,
       (select jsonb_agg(meeting.metadata) from integration_entity_links meeting where meeting.provider='google'
@@ -97,7 +95,7 @@ async function readEvents(tx: TransactionSql, now: string, horizonEnd: string, a
     from experiences event left join private.member_email_cadence_event_bindings binding on binding.experience_id=event.id
     join private.member_sms_templates template on template.enabled and
       (template.id='day_before' or template.id=case when binding.kind='foundations_01' then 'foundations_01' else 'call_reminder' end)
-    where event.kind in ('weekly_call','circle_meeting','academy_session','member_event','public_event')
+    where ${memberSmsReminderEventSql(tx)}
       and event.status='published' and event.cancelled_at is null
       and (binding.kind is distinct from 'foundations_01' or (event.visibility='invite_only' and event.registration_mode='internal'))
       and event.starts_at-make_interval(mins=>template.notice_minutes)>=${activatedAt}::timestamptz
@@ -129,8 +127,8 @@ async function readUpcoming(tx: TransactionSql, now: string, activatedAt: string
     from private.member_sms_automation_jobs where member_id=any(${memberIds}::uuid[]) and reminder_key=any(${keys}::text[])`;
   const attemptMap = new Map(attempts.map(row => [`${row.memberId}:${row.kind}:${row.reminderKey}`, row]));
   const jobMap = new Map(jobs.map(row => [`${row.memberId}:${row.kind}:${row.reminderKey}`, row]));
-  const registrations = await tx<Array<{ eventId: string; personId: string; status: string; source: string }>>`
-    select experience_id as "eventId",person_id as "personId",status,source from experience_registrations
+  const registrations = await tx<Array<{ eventId: string; personId: string; status: string }>>`
+    select experience_id as "eventId",person_id as "personId",status from experience_registrations
     where experience_id=any(${events.map(event => event.id)}::uuid[]) and person_id=any(${members.map(member => member.personId)}::uuid[])`;
   const registrationMap = new Map(registrations.map(row => [`${row.eventId}:${row.personId}`, row]));
   function sourceFor(member: Member, kind: string, key: string, due: number): MemberSmsUpcomingItem["source"] | null {
@@ -157,12 +155,11 @@ async function readUpcoming(tx: TransactionSql, now: string, activatedAt: string
   }
   let examined = 0;
   outer: for (const event of events) for (const member of members) {
-    if (!member.fundedEligible) continue;
+    if (!member.reminderEligible) continue;
     const registration = registrationMap.get(`${event.id}:${member.personId}`);
     if (registration && registration.status !== "registered") continue;
-    if (event.track === "founder_test" && (registration?.status !== "registered" || registration.source !== "ops")) continue;
-    const needsStandingInvitation = (event.registration_mode !== "none" || ["invite_only", "public"].includes(event.visibility)) && registration?.status !== "registered";
-    if (needsStandingInvitation && (event.visibility === "public" || event.registration_mode === "external")) continue;
+    if ((event.registration_mode !== "none" || ["invite_only", "public"].includes(event.visibility))
+      && registration?.status !== "registered") continue;
     const input = reminder(member.memberId, member.consentId, event);
     if (!input) continue;
     const template = templates.find(item => item.id === event.templateId)!;
@@ -170,13 +167,7 @@ async function readUpcoming(tx: TransactionSql, now: string, activatedAt: string
     const due = Date.parse(iso(event.startsAt)) - minutes * 60_000;
     const source = sourceFor(member, "call_reminder", input.reminderKey, due); if (!source) continue;
     if (++examined > PAIR_LIMIT || Date.now() >= stopForecastingAt) { truncated = true; break outer; }
-    const ordinaryAccess = !needsStandingInvitation && await memberEligibleForExperienceWithoutStandingInvitation(tx,event,member.memberId);
-    if (!ordinaryAccess) {
-      if (event.track === "founder_test") continue;
-      const enrolledAt = await getStandingFounderInvitationEnrolledAt(tx,member.memberId);
-      if (!enrolledAt || new Date(enrolledAt).getTime()>due
-        || !await memberEligibleForExperienceSnapshot(tx,event,member.memberId)) continue;
-    }
+    if (!await memberEligibleForExperienceWithoutStandingInvitation(tx,event,member.memberId)) continue;
     let body: string;
     try { body = renderMemberSmsTemplate(template, input, ORIGIN); } catch { continue; } // Invalid call data is not sendable.
     const prior = attemptMap.get(`${member.memberId}:opt_in_confirmation:consent:${member.consentId}`);

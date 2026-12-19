@@ -1,6 +1,20 @@
 import "server-only";
 import type { Sql, TransactionSql } from "postgres";
 
+/** Pause automated call texts only. Original founders stay excluded after
+ * transfers, even with an explicit RSVP. Consent and manual sends are separate. */
+export function memberSmsReminderRecipientSql(sql: Sql | TransactionSql, memberId: ReturnType<TransactionSql>) {
+  return sql`not private.ruined_member_has_original_founder_history(${memberId})`;
+}
+
+/** The reminder queries use event and its optional cadence binding. Check
+ * both so manual Circle meetings and reclassified calls are excluded too. */
+export function memberSmsReminderEventSql(sql: Sql | TransactionSql) {
+  return sql`event.kind in ('weekly_call','academy_session','member_event','public_event')
+    and event.visibility <> 'circle' and event.circle_id is null
+    and binding.kind is distinct from 'circle' and binding.track is distinct from 'founder_test'`;
+}
+
 /** Funding follows canonical live evidence, not Stripe's legacy membership_state.
  * Prepaid/onboarding members may receive their specifically permitted calls. */
 export function memberSmsFundedEligibilitySql(sql: Sql | TransactionSql, memberId: ReturnType<TransactionSql>) {

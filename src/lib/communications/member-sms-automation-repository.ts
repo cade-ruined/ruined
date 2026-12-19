@@ -2,10 +2,9 @@ import "server-only";
 
 import type { Sql, TransactionSql } from "postgres";
 import { googleCommunicationLivemode, googleCommunicationUrlFromMetadata } from "@/lib/google/communications";
-import { getStandingFounderInvitationEnrolledAt, memberEligibleForExperience,
-  memberEligibleForExperienceWithoutStandingInvitation } from "@/lib/platform/experience-member-access";
+import { memberEligibleForExperienceWithoutStandingInvitation } from "@/lib/platform/experience-member-access";
 import { acceptedMemberSmsConsentSql } from "@/lib/membership/member-sms-consent";
-import { memberSmsFundedEligibilitySql } from "./member-sms-eligibility";
+import { memberSmsFundedEligibilitySql, memberSmsReminderEventSql, memberSmsReminderRecipientSql } from "./member-sms-eligibility";
 import { canonicalCallMeetUrl } from "@/lib/google/meet-url";
 import type { MemberSmsReminder } from "./member-sms-model";
 import { memberSmsCallReminderKey, type MemberSmsAutomationConfiguration } from "./member-sms-automation-model";
@@ -57,24 +56,25 @@ export async function enqueueMemberSmsAutomation(sql: Sql, config: MemberSmsAuto
           and consent.accepted_at<=statement_timestamp()
         union all
         select consent.member_id,'call_reminder',
-          'call:'||experience.id::text||':'||((extract(epoch from experience.starts_at)*1000)::bigint)::text
+          'call:'||event.id::text||':'||((extract(epoch from event.starts_at)*1000)::bigint)::text
             ||case when template.id='day_before' then ':24h' else ':60m' end,
-          consent.consent_id,experience.id,experience.starts_at,
-          experience.starts_at-make_interval(mins=>template.notice_minutes),experience.starts_at-make_interval(mins=>template.notice_minutes-10)
-        from consent_candidates consent cross join experiences experience
-        left join private.member_email_cadence_event_bindings binding on binding.experience_id=experience.id
+          consent.consent_id,event.id,event.starts_at,
+          event.starts_at-make_interval(mins=>template.notice_minutes),event.starts_at-make_interval(mins=>template.notice_minutes-10)
+        from consent_candidates consent cross join experiences event
+        left join private.member_email_cadence_event_bindings binding on binding.experience_id=event.id
         join private.member_sms_templates template on template.enabled and
           (template.id='day_before' or template.id=case when binding.kind='foundations_01' then 'foundations_01' else 'call_reminder' end)
         where consent.funded_eligible
-          and (binding.kind is distinct from 'foundations_01' or (experience.visibility='invite_only' and experience.registration_mode='internal'))
-          and experience.kind in ('weekly_call','circle_meeting','academy_session','member_event','public_event')
-          and experience.status='published' and experience.cancelled_at is null
-          and experience.starts_at-make_interval(mins=>template.notice_minutes)>=${config.activatedAt}::timestamptz
-          and experience.starts_at-make_interval(mins=>template.notice_minutes)>=template.effective_at
-          and experience.starts_at>statement_timestamp()+make_interval(mins=>template.notice_minutes-10)
-          and experience.starts_at<=statement_timestamp()+make_interval(mins=>template.notice_minutes)
+          and (binding.kind is distinct from 'foundations_01' or (event.visibility='invite_only' and event.registration_mode='internal'))
+          and ${memberSmsReminderRecipientSql(tx,tx`consent.member_id`)}
+          and ${memberSmsReminderEventSql(tx)}
+          and event.status='published' and event.cancelled_at is null
+          and event.starts_at-make_interval(mins=>template.notice_minutes)>=${config.activatedAt}::timestamptz
+          and event.starts_at-make_interval(mins=>template.notice_minutes)>=template.effective_at
+          and event.starts_at>statement_timestamp()+make_interval(mins=>template.notice_minutes-10)
+          and event.starts_at<=statement_timestamp()+make_interval(mins=>template.notice_minutes)
           and exists(select 1 from integration_entity_links meeting where meeting.provider='google'
-            and meeting.local_entity_type='experience' and meeting.local_entity_id=experience.id::text
+            and meeting.local_entity_type='experience' and meeting.local_entity_id=event.id::text
             and meeting.external_entity_type='meet_space' and meeting.livemode=${googleCommunicationLivemode()})
       )
       insert into private.member_sms_automation_jobs(member_id,reminder_kind,reminder_key,expected_consent_id,
@@ -113,8 +113,9 @@ export async function memberSmsAutomationReminder(sql: Sql, job: Job): Promise<M
   const [event] = await sql<Array<{ title: string; timeZone: string; foundations01: boolean }>>`
     select title,timezone as "timeZone",coalesce(binding.kind='foundations_01' and visibility='invite_only'
       and registration_mode='internal',false) as "foundations01"
-    from experiences left join private.member_email_cadence_event_bindings binding on binding.experience_id=experiences.id
-    where experiences.id=${job.eventId}::uuid`;
+    from experiences event left join private.member_email_cadence_event_bindings binding on binding.experience_id=event.id
+    where event.id=${job.eventId}::uuid and ${memberSmsReminderEventSql(sql)}
+      and ${memberSmsReminderRecipientSql(sql,sql`${job.memberId}::uuid`)}`;
   const meetings = event ? await sql<Array<{ metadata: unknown }>>`select metadata from integration_entity_links
     where provider='google' and local_entity_type='experience' and local_entity_id=${job.eventId}
       and external_entity_type='meet_space' and livemode=${googleCommunicationLivemode()}` : [];
@@ -180,7 +181,7 @@ export async function validateMemberSmsAutomationOccurrence(tx: TransactionSql, 
     if (!confirmation) return false;
   }
   // The explicit event binding supplies timing; names never classify a call.
-  const bindings = await tx<Array<{ kind: string; track: string }>>`select kind,track from private.member_email_cadence_event_bindings
+  const bindings = await tx<Array<{ kind: string }>>`select kind from private.member_email_cadence_event_bindings
     where experience_id=${input.callDetails.eventId}::uuid for share`;
   const foundations01 = bindings[0]?.kind === "foundations_01";
   const templateId = input.callDetails.reminderStage === "day_before" ? "day_before" : foundations01 ? "foundations_01" : "call_reminder";
@@ -189,17 +190,19 @@ export async function validateMemberSmsAutomationOccurrence(tx: TransactionSql, 
   const noticeMinutes = template.noticeMinutes;
   const [event] = await tx<Array<{ id: string; visibility: string; circle_id: string | null; block_id: string | null;
     progression_level_slug: string | null; registration_mode: string }>>`
-    select id,visibility,circle_id,block_id,progression_level_slug,registration_mode from experiences
-    where id=${input.callDetails.eventId}::uuid and starts_at=${input.callDetails.startsAt}::timestamptz
+    select event.id,event.visibility,event.circle_id,event.block_id,event.progression_level_slug,event.registration_mode
+    from experiences event left join private.member_email_cadence_event_bindings binding on binding.experience_id=event.id
+    where event.id=${input.callDetails.eventId}::uuid and starts_at=${input.callDetails.startsAt}::timestamptz
       and title=${input.callDetails.title} and timezone=${input.callDetails.timeZone}
-      and kind in ('weekly_call','circle_meeting','academy_session','member_event','public_event')
+      and ${memberSmsReminderEventSql(tx)}
+      and ${memberSmsReminderRecipientSql(tx,tx`${input.memberId}::uuid`)}
       and status='published' and cancelled_at is null
       and starts_at-make_interval(mins=>${noticeMinutes})=${job.dueAt}::timestamptz
       and starts_at-make_interval(mins=>${noticeMinutes}-10)=${job.expiresAt}::timestamptz
       and starts_at-make_interval(mins=>${noticeMinutes})>=${template.effectiveAt}::timestamptz
       and starts_at>statement_timestamp()+make_interval(mins=>${noticeMinutes}-10)
       and starts_at<=statement_timestamp()+make_interval(mins=>${noticeMinutes})
-    for share`;
+    for share of event`;
   if (!event || foundations01 !== Boolean(input.callDetails.foundations01)
     || (foundations01 && (event.visibility !== "invite_only" || event.registration_mode !== "internal"))) return false;
   // Hold the registration-access row, not just a computed boolean, until dispatch commits.
@@ -209,22 +212,13 @@ export async function validateMemberSmsAutomationOccurrence(tx: TransactionSql, 
   const [member] = await tx<Array<{ person_id: string }>>`select person_id from ruined_members
     where id=${input.memberId}::uuid and deleted_at is null for share`;
   if (!member) return false;
-  const registrations = await tx<Array<{ status: string; source: string }>>`select status,source from experience_registrations
+  const registrations = await tx<Array<{ status: string }>>`select status from experience_registrations
     where experience_id=${event.id}::uuid and person_id=${member.person_id}::uuid for share`;
   const registration = registrations[0];
   if (registration && registration.status !== "registered") return false;
-  const founderTest = bindings[0]?.track === "founder_test";
-  if (founderTest && (registration?.status !== "registered" || registration.source !== "ops")) return false;
-  const needsRosterInvitation = (event.registration_mode !== "none" || ["invite_only", "public"].includes(event.visibility))
-    && registration?.status !== "registered";
-  if (needsRosterInvitation && (event.visibility === "public" || event.registration_mode === "external")) return false;
-  const ordinaryAccess = !needsRosterInvitation && await memberEligibleForExperienceWithoutStandingInvitation(tx,event,input.memberId,true);
-  if (!ordinaryAccess) {
-    if (founderTest) return false;
-    const enrolledAt = await getStandingFounderInvitationEnrolledAt(tx,input.memberId,true);
-    if (!enrolledAt || new Date(enrolledAt).getTime()>new Date(job.dueAt).getTime()
-      || !await memberEligibleForExperience(tx,event,input.memberId)) return false;
-  }
+  if ((event.registration_mode !== "none" || ["invite_only", "public"].includes(event.visibility))
+    && registration?.status !== "registered") return false;
+  if (!await memberEligibleForExperienceWithoutStandingInvitation(tx,event,input.memberId,true)) return false;
   const meetings = await tx<Array<{ metadata: unknown }>>`select metadata from integration_entity_links
     where provider='google' and local_entity_type='experience' and local_entity_id=${event.id}
       and external_entity_type='meet_space' and livemode=${googleCommunicationLivemode()} for share`;
