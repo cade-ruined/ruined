@@ -14,7 +14,7 @@ import type { CadenceEventSnapshot, CadencePlan } from "./member-email-cadence-t
 export type CadenceEventBinding = { kind: CadenceKind | "none"; track: CadenceTrack; cohortMonth?: string };
 type BindingEvent = { kind: string; visibility: string; startsAt: string; registrationMode?: string; registration_mode?: string; timezone?: string; timeZone?: string };
 type InheritedPlan = CadencePlan & { inheritanceBinding: CadenceEventBinding };
-type Sequence = { id: string; kind: CadenceKind; track: CadenceTrack; revision: number; activatedAt: Date | string; snapshot: CadencePlan; approvedBy: string };
+type Sequence = { id: string; active: boolean; kind: CadenceKind; track: CadenceTrack; revision: number; activatedAt: Date | string; snapshot: CadencePlan & { continueCohortEnrollment?: boolean }; approvedBy: string };
 
 export function normalizeCadenceEventBinding(value: unknown, event: BindingEvent): CadenceEventBinding {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new AdminEmailError(400,"Choose a valid email sequence.");
@@ -224,8 +224,9 @@ export async function reconcileCadenceInheritance(configuration: CadenceConfigur
   const result={plans:0,enrolled:0};
   if (!configuration.enabled || !configuration.ready || !configuration.activatedAt || Date.parse(configuration.activatedAt)>Date.now() || Date.now()>=deadline) return result;
   const sql=getApplicationDatabase();
-  const sequences=await sql<Sequence[]>`select id,kind,track,revision,activated_at as "activatedAt",snapshot,approved_by as "approvedBy"
-    from private.member_email_cadence_sequences where active order by id`;
+  const sequences=await sql<Sequence[]>`select id,active,kind,track,revision,activated_at as "activatedAt",snapshot,approved_by as "approvedBy"
+    from private.member_email_cadence_sequences
+    where active or (track='members' and snapshot @> '{"continueCohortEnrollment":true}'::jsonb) order by id`;
   for (const source of sequences) {
     if (Date.now()>=deadline) break;
     const events=await matchingCadenceEvents(sql as unknown as TransactionSql,source.kind,source.track,deadline,experienceIds);
@@ -242,9 +243,12 @@ export async function reconcileCadenceInheritance(configuration: CadenceConfigur
             select id,active,sequence_id as "sequenceId",sequence_revision as "sequenceRevision",snapshot
             from private.member_email_cadence_plans where experience_id=${expectedEvent.id}::uuid for update`;
           if (existing && (!existing.active || existing.sequenceId!==source.id)) return {plans:0,enrolled:0};
-          const [sequence]=await tx<Sequence[]>`select id,kind,track,revision,activated_at as "activatedAt",snapshot,approved_by as "approvedBy"
-            from private.member_email_cadence_sequences where id=${source.id}::uuid and active and revision=${source.revision} for share`;
-          if (!sequence) return {plans:0,enrolled:0};
+          const [sequence]=await tx<Sequence[]>`select id,active,kind,track,revision,activated_at as "activatedAt",snapshot,approved_by as "approvedBy"
+            from private.member_email_cadence_sequences where id=${source.id}::uuid and revision=${source.revision} for share`;
+          // An inactive sequence may only maintain a previously authorized
+          // Foundations roster. Recheck under lock before touching registrations.
+          if (!sequence || (!sequence.active && !(sequence.track==="members" && sequence.kind.startsWith("foundations_")
+            && sequence.snapshot.continueCohortEnrollment===true))) return {plans:0,enrolled:0};
           await requireAdminEmailActor(tx,sequence.approvedBy,true);
           // Serialize cohort capacity/admission with the existing operator roster path.
           await tx`select id from experiences where id=${expectedEvent.id}::uuid for update`;
@@ -257,7 +261,7 @@ export async function reconcileCadenceInheritance(configuration: CadenceConfigur
           if (Date.now()>=deadline) return {plans:0,enrolled:0};
           // Invitations remain useful after the last reminder window. Do not
           // replay reminders, but do finish genuine late roster enrollment.
-          const futureReminder=cadenceOccurrences(event,sequence.kind,sequence.track).some(item=>Date.parse(item.dueAt)>Date.now());
+          const futureReminder=sequence.active && cadenceOccurrences(event,sequence.kind,sequence.track).some(item=>Date.parse(item.dueAt)>Date.now());
           let plans=0;
           if (futureReminder && (!existing || existing.sequenceRevision!==sequence.revision)) {
             const plan:InheritedPlan={...sequence.snapshot,eventId:event.id,event,kind:sequence.kind,track:sequence.track,inheritanceBinding:binding};

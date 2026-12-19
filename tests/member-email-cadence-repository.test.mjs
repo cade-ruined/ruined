@@ -689,6 +689,23 @@ test("reusable email sequences inherit only reviewed semantics and current autho
     await f.sql.begin(tx => f.inheritance.saveCadenceEventBinding(tx, actor.authId, event.id, undefined, event));
     assert.deepEqual(await f.inheritance.readCadenceEventBinding(f.sql, event.id), binding);
   });
+  await t.test("a reminder pause preserves approved Foundations enrollment without creating or refreshing mail plans", async () => {
+    for (const existing of [true, false]) {
+      await f.reset();
+      const { event, schedule, sequence } = await foundationSequence(f);
+      if (existing) assert.deepEqual(await reconcile(f), { plans: 1, enrolled: 0 });
+      const before = await inheritedPlans(f);
+      await paidCohortMember(f, schedule);
+      await f.db.query("update private.member_email_cadence_sequences set active=false,revision=revision+1 where id=$1", [sequence.id]);
+      assert.deepEqual(await reconcile(f), { plans: 0, enrolled: 0 }, "inactive alone grants no authority");
+      await f.db.query(`update private.member_email_cadence_sequences set snapshot=snapshot || '{"continueCohortEnrollment":true}'::jsonb
+        where id=$1`, [sequence.id]);
+      assert.deepEqual(await reconcile(f), { plans: 0, enrolled: 1 });
+      assert.deepEqual(await reconcile(f), { plans: 0, enrolled: 0 });
+      assert.deepEqual(f.calendar.map(c => [c.experienceId, c.reason]), [[event.id, "attendees"]]);
+      assert.deepEqual(await inheritedPlans(f), before);
+    }
+  });
   await t.test("only registered paid members on the exact accepted cohort are invited; no preferences or general access are created", async () => {
     await f.reset(); const { event, schedule } = await foundationSequence(f);
     const eligible = await paidCohortMember(f, schedule);

@@ -8,11 +8,13 @@ export function memberSmsReminderRecipientSql(sql: Sql | TransactionSql, memberI
 }
 
 /** The reminder queries use event and its optional cadence binding. Check
- * both so manual Circle meetings and reclassified calls are excluded too. */
+ * both so manual Circle meetings and reclassified calls are excluded too.
+ * Foundations is assigned by cadence. Other Academy sessions stay eligible. */
 export function memberSmsReminderEventSql(sql: Sql | TransactionSql) {
   return sql`event.kind in ('weekly_call','academy_session','member_event','public_event')
     and event.visibility <> 'circle' and event.circle_id is null
-    and binding.kind is distinct from 'circle' and binding.track is distinct from 'founder_test'`;
+    and coalesce(binding.kind,'none') not in ('circle','foundations_01','foundations_02','foundations_03','foundations_04')
+    and binding.track is distinct from 'founder_test'`;
 }
 
 /** Funding follows canonical live evidence, not Stripe's legacy membership_state.

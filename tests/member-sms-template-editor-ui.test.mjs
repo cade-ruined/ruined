@@ -138,6 +138,8 @@ test("allowed field insertion, restoring default wording and cancelling only aff
 
 test("sample editor remains offline, permits review and never enables saving", async () => {
   const f = fixture({ preview: true, templateId: "foundations_01" }); f.draw(); await f.settle();
+  assert.match(text(f.draw()), /Foundations reminders are paused/);
+  assert.doesNotMatch(text(f.draw()), /Enable this reminder/);
   assert.match(text(f.draw()), /Sample editor/); f.fill("sms-template-body", "RU/NED Foundations starts at {{call_time}}. Join: {{meeting_link}}."); await f.review(); await f.settle();
   assert.match(text(f.draw()), /meet.google.com/); assert.equal(f.button("Saving off in sample").props.disabled, true); f.button("Saving off in sample").props.onClick(); await f.settle();
   assert.equal(f.calls.length, 0); assert.equal(f.saved.length, 0); f.cleanup();
