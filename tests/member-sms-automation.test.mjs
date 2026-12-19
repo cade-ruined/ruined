@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { installMemberSmsFundingFixture } from "./helpers/member-sms-funding-fixture.mjs";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { configuration, id, sid, loader, read, installMemberSmsTemplateFixture } from "./helpers/member-sms-fixture.mjs";
+import { configuration, id, sid, loader, read, installMemberSmsFounderHistory, installMemberSmsTemplateFixture } from "./helpers/member-sms-fixture.mjs";
 import { installCurrentOperatorFundingFunctions } from "./helpers/operator-funding-fixture.mjs";
 
 // Lazy fragments reproduce postgres-js nested SQL without opening a network client.
@@ -87,6 +87,7 @@ test("durable SMS automation exercises current calendar access and no-retry beha
   await installCurrentOperatorFundingFunctions(db);
   await installMemberSmsFundingFixture(db);
   await installCircleRevealFunction(db);
+  await installMemberSmsFounderHistory(db);
   await db.exec(read("db/migrations/20261008220000_member_sms_transport.sql"));
   await db.exec(read("db/migrations/20261008230000_member_sms_automation.sql"));
   await db.exec(read("db/migrations/20261102201731_member_sms_body_snapshot.sql"));
@@ -140,12 +141,19 @@ test("durable SMS automation exercises current calendar access and no-retry beha
       values($1,$2,'opt_in_confirmation',$3,$4,$5,'accepted',$6)`,
     [m.memberId, `consent:${consentId}`, m.phone, consentId, "0".repeat(64), sid(serial++)]);
   }
-  async function standingFounder(m) {
-    const circle="e140cf3c-dd56-4164-b7e4-6c97fbd39d3e";
-    await db.query("insert into platform_role_grants(auth_user_id,role_slug) values($1,'ops_admin')",[m.authId]);
-    await db.query("update member_lifecycle set billing_state='pending' where member_id=$1",[m.memberId]);
-    await db.query("insert into circles(id,status,activated_at) values($1,'active',$2) on conflict do nothing",[circle,ago(2880)]);
-    await db.query("insert into circle_member_assignments(member_id,circle_id,assigned_at) values($1,$2,$3)",[m.memberId,circle,ago(2880)]);
+  async function operator(m) {
+    await db.query("insert into platform_role_grants(auth_user_id,role_slug) values($1,'ops_admin')", [m.authId]);
+    await db.query("update member_lifecycle set billing_state='pending' where member_id=$1", [m.memberId]);
+  }
+  async function founderSeat(m, kind = "primary") {
+    const circle = "e140cf3c-dd56-4164-b7e4-6c97fbd39d3e";
+    await db.query("insert into circles(id,status,activated_at) values($1,'active',$2) on conflict do nothing", [circle,ago(2880)]);
+    await db.query("insert into circle_member_assignments(member_id,circle_id,assigned_at,assignment_kind) values($1,$2,$3,$4)",
+      [m.memberId,circle,ago(2880),kind]);
+  }
+  async function roster(m, e) {
+    await db.query("insert into experience_registrations(experience_id,person_id,member_id,status,source) values($1,$2,$3,'registered','ops')",
+      [e.eventId,m.personId,m.memberId]);
   }
   async function reset() {
     await db.exec(`truncate private.member_sms_automation_jobs,private.member_sms_delivery_attempts,private.member_sms_inbound_receipts,
@@ -180,90 +188,89 @@ test("durable SMS automation exercises current calendar access and no-retry beha
     assert.equal((await db.query("select reminder_key from private.member_sms_delivery_attempts")).rows[0].reminder_key, `consent:${consentId}`);
     assert.equal((await automation.runMemberSmsAutomation()).processed, 0);
   });
-  await t.test("current operator funding works without Stripe and only the standing team receives unrostered private calls", async () => {
-    await reset(); const m=await member(); await consent(m); await standingFounder(m); const e=await event();
-    await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-    const [funding]=(await db.query("select private.ruined_member_has_complimentary_funding($1) as eligible",[m.memberId])).rows;
-    assert.equal(funding.eligible,true,"the shipped complimentary predicate already composes operator funding");
-    const result=await automation.runMemberSmsAutomation(); assert.equal(result.accepted,1); assert.equal(sends.length,2);
-    assert.equal((await db.query("select count(*)::int n from experience_registrations")).rows[0].n,0);
-    await reset(); const operator=await member(); await consent(operator); await standingFounder(operator);
-    await db.query("delete from circle_member_assignments where member_id=$1",[operator.memberId]);
-    const privateCall=await event(); await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[privateCall.eventId]);
-    await automation.runMemberSmsAutomation(); assert.equal(sends.length,0,"ops_admin alone is not a private-call invitation");
+  await t.test("original founders skip call texts even with standing access, explicit invitations or an ended primary seat", async () => {
+    await reset();
+    const founder = await member(), transferred = await member(), affiliate = await member();
+    for (const m of [founder, transferred, affiliate]) await consent(m);
+    await operator(founder); await founderSeat(founder);
+    await founderSeat(transferred);
+    await db.query("update circle_member_assignments set ended_at=now() where member_id=$1", [transferred.memberId]);
+    await operator(affiliate); await founderSeat(affiliate, "affiliation");
+    await db.exec("update private.member_sms_templates set enabled=true where id='day_before'");
+    const privateCall = await event();
+    await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1", [privateCall.eventId]);
+    await roster(transferred, privateCall); await roster(affiliate, privateCall);
+    await event({ startsAt: ago(-1438) });
+    const result = await automation.runMemberSmsAutomation();
+    assert.equal(result.queued, 2);
+    assert.equal(result.accepted, 2);
+    assert.equal(result.confirmationsAccepted, 1);
+    assert.deepEqual(sends.map(send => send.to), [affiliate.phone, affiliate.phone, affiliate.phone]);
   });
-  await t.test("standing team reminders preserve roster choices and public/external registration requirements", async () => {
-    for (const status of ["cancelled","waitlisted","attended"]) {
-      await reset(); const m=await member(); await consent(m); await standingFounder(m); const e=await event();
-      await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-      await db.query("insert into experience_registrations(experience_id,person_id,status) values($1,$2,$3)",[e.eventId,m.personId,status]);
-      await automation.runMemberSmsAutomation(); assert.equal(sends.length,0);
-    }
-    for (const [visibility,mode] of [["public","internal"],["all_members","external"]]) {
-      await reset(); const m=await member(); await consent(m); await standingFounder(m); const e=await event();
-      await db.query("update experiences set visibility=$2,registration_mode=$3 where id=$1",[e.eventId,visibility,mode]);
-      await automation.runMemberSmsAutomation(); assert.equal(sends.length,0);
-    }
+  await t.test("fresh SMS opt-in confirmation still goes to a founder independently of calls", async () => {
+    await reset(); const m = await member(); await founderSeat(m); await consent(m, ago(1)); await event();
+    const result = await automation.runMemberSmsAutomation();
+    assert.equal(result.queued, 1); assert.equal(sends.length, 1);
+    assert.match(sends[0].body, /You opted in/);
   });
-  await t.test("queued standing team reminders recheck revoked funding, invitation, standing and consent", async () => {
+  await t.test("queued operator reminders recheck revoked funding, invitation, standing and consent", async () => {
     for (const revoke of [
+      m=>db.query("update experience_registrations set status='cancelled' where member_id=$1",[m.memberId]),
       m=>db.query("update platform_role_grants set revoked_at=clock_timestamp() where auth_user_id=$1 and role_slug='ops_admin'",[m.authId]),
       m=>db.query("update platform_role_grants set revoked_at=clock_timestamp() where auth_user_id=$1 and role_slug='member'",[m.authId]),
       m=>db.query("update member_lifecycle set standing_state='paused' where member_id=$1",[m.memberId]),
       m=>consent(m,ago(0),{decision:"withdrawn"}),
       m=>db.query("insert into private.member_sms_phone_suppressions(phone_e164,latest_message_sid) values($1,$2)",[m.phone,sid(serial++)]),
     ]) {
-      await reset(); const m=await member(); const consentId=await consent(m); await acceptedConfirmation(m,consentId); await standingFounder(m);
-      const e=await event(); await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-      const {input,options}=await nextReminder(); const reservation=await transport.reserveMemberSmsAttempt(sql,input,"fixture",options);
+      await reset(); const m = await member(); await acceptedConfirmation(m, await consent(m)); await operator(m);
+      const e = await event(); await roster(m, e);
+      await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1", [e.eventId]);
+      const { input, options } = await nextReminder();
+      const reservation = await transport.reserveMemberSmsAttempt(sql, input, "fixture", options);
       assert.ok(reservation.attemptId); await revoke(m);
-      assert.equal((await transport.dispatchReservedMemberSms(sql,input,reservation,()=>assert.fail("revoked team reminder"),options)).status,"blocked");
+      const result = await transport.dispatchReservedMemberSms(sql, input, reservation, () => assert.fail("revoked operator reminder"), options);
+      assert.equal(result.status, "blocked");
     }
   });
-  await t.test("Circle transfer and archival preserve a queued founder SMS reminder", async () => {
-    await reset();const m=await member();const c=await consent(m);await acceptedConfirmation(m,c);await standingFounder(m);const e=await event();
-    await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-    const {input,options}=await nextReminder();const reservation=await transport.reserveMemberSmsAttempt(sql,input,"fixture",options);assert.ok(reservation.attemptId);
-    await db.query("update circle_member_assignments set ended_at=clock_timestamp() where member_id=$1",[m.memberId]);
-    await db.query("update circles set status='archived',ends_at=clock_timestamp() where id=$1",["e140cf3c-dd56-4164-b7e4-6c97fbd39d3e"]);
-    const circle=id(serial++);
-    await db.query("insert into circles(id,status,activated_at) values($1,'active',clock_timestamp())",[circle]);
-    await db.query("insert into circle_member_assignments(member_id,circle_id,assigned_at) values($1,$2,clock_timestamp())",[m.memberId,circle]);
-    let dispatched=0;
-    const result=await transport.dispatchReservedMemberSms(sql,input,reservation,async phone=>{assert.equal(phone,m.phone);dispatched++;return sid(serial++);},options);
-    assert.equal(result.status,"accepted");assert.equal(dispatched,1);
-    assert.equal((await db.query("select count(*)::int n from experience_registrations")).rows[0].n,0);
-  });
-  await t.test("founder test SMS requires its explicit admin roster and cannot inherit a standing invitation", async () => {
-    for (const source of [null,"member","ops"]) {
-      await reset(); const m=await member(); await consent(m); await standingFounder(m); const e=await event();
-      await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-      await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) values($1,'foundations_02','founder_test')",[e.eventId]);
-      if (source) await db.query("insert into experience_registrations(experience_id,person_id,member_id,status,source) values($1,$2,$3,'registered',$4)",[e.eventId,m.personId,m.memberId,source]);
-      const result=await automation.runMemberSmsAutomation(); assert.equal(result.accepted,source==="ops"?1:0);
+  const pausedCalls = {
+    founder: m => founderSeat(m),
+    kind: () => db.exec("update experiences set kind='circle_meeting'"),
+    visibility: () => db.exec("update experiences set visibility='circle'"),
+    circle: () => db.exec("update experiences set circle_id=gen_random_uuid()"),
+    binding: () => db.exec("insert into private.member_email_cadence_event_bindings(experience_id,kind) select id,'circle' from experiences"),
+    track: () => db.exec("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) select id,'foundations_02','founder_test' from experiences"),
+  };
+  await t.test("every paused audience skips both reminder windows, even with an explicit roster", async () => {
+    for (const [reason, pause] of Object.entries(pausedCalls)) {
+      await reset(); const m = await member(); await consent(m);
+      await db.exec("update private.member_sms_templates set enabled=true where id='day_before'");
+      await roster(m, await event()); await roster(m, await event({ startsAt: ago(-1438) }));
+      await pause(m);
+      assert.equal((await automation.runMemberSmsAutomation()).queued, 0, reason);
+      assert.equal(sends.length, 0, reason);
     }
-    await reset();const m=await member();const c=await consent(m);await acceptedConfirmation(m,c);await standingFounder(m);const e=await event();
-    await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-    const {input,options}=await nextReminder();const reservation=await transport.reserveMemberSmsAttempt(sql,input,"fixture",options);assert.ok(reservation.attemptId);
-    await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) values($1,'foundations_02','founder_test')",[e.eventId]);
-    assert.equal((await transport.dispatchReservedMemberSms(sql,input,reservation,()=>assert.fail("test audience changed"),options)).status,"blocked");
   });
-  await t.test("a new standing invitation cannot authorize an existing SMS occurrence", async () => {
-    for (const lateEvidence of [
-      m=>db.query("update circle_member_assignments set assigned_at=clock_timestamp() where member_id=$1",[m.memberId]),
-      m=>db.query("update platform_role_grants set granted_at=clock_timestamp() where auth_user_id=$1 and role_slug='ops_admin'",[m.authId]),
-      ()=>db.query("update circles set activated_at=clock_timestamp()"),
-    ]) {
-      await reset();const m=await member();const c=await consent(m);await acceptedConfirmation(m,c);await standingFounder(m);const e=await event();
-      await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-      const {input,options}=await nextReminder();const reservation=await transport.reserveMemberSmsAttempt(sql,input,"fixture",options);assert.ok(reservation.attemptId);
-      await lateEvidence(m);
-      assert.equal((await transport.dispatchReservedMemberSms(sql,input,reservation,()=>assert.fail("late invitation"),options)).status,"blocked");
+  await t.test("pausing after enqueue stops the associated opt-in confirmation and call text", async () => {
+    for (const [reason, pause] of Object.entries(pausedCalls)) {
+      await reset(); const m = await member(); await consent(m); await roster(m, await event());
+      assert.equal(await repo.enqueueMemberSmsAutomation(sql, config), 1);
+      await pause(m);
+      const result = await automation.runMemberSmsAutomation();
+      assert.equal(result.blocked, 1, reason);
+      assert.equal(sends.length, 0, reason);
     }
-    await reset();const m=await member();await consent(m);await standingFounder(m);const e=await event();
-    await db.query("update experiences set visibility='circle',circle_id=$2 where id=$1",[e.eventId,id(serial++)]);
-    await db.query("update circle_member_assignments set assigned_at=clock_timestamp() where member_id=$1",[m.memberId]);
-    await automation.runMemberSmsAutomation();assert.equal(sends.length,0,"scope-only standing access also respects its enrollment time");
+  });
+  await t.test("pausing after reservation blocks final dispatch of day-before reminders", async () => {
+    for (const [reason, pause] of Object.entries(pausedCalls)) {
+      await reset(); const m = await member(); await acceptedConfirmation(m, await consent(m));
+      await db.exec("update private.member_sms_templates set enabled=true where id='day_before'");
+      await roster(m, await event({ startsAt: ago(-1438) }));
+      const { input, options } = await nextReminder();
+      const reservation = await transport.reserveMemberSmsAttempt(sql, input, "fixture", options);
+      assert.ok(reservation.attemptId); await pause(m);
+      const result = await transport.dispatchReservedMemberSms(sql, input, reservation, () => assert.fail(reason), options);
+      assert.deepEqual(result, { status: "blocked", reason: "source_ineligible" }, reason);
+    }
   });
   await t.test("one hour call reminder includes local time/calendar link and replays never send twice", async () => {
     await reset(); const m = await member(); await consent(m); await event();
@@ -430,7 +437,7 @@ test("durable SMS automation exercises current calendar access and no-retry beha
     await db.query("insert into experience_registrations(experience_id,person_id,status) values($1,$2,'cancelled')", [e.eventId, m.personId]);
     await automation.runMemberSmsAutomation(); assert.equal(sends.length, 0);
   });
-  await t.test("Circle and Block calls follow current dated assignments, completed Foundations and active rooms", async () => {
+  await t.test("Circle calls stay paused for active seats while eligible Block calls still send", async () => {
     for (const variant of ["valid", "unassigned", "forming", "future", "ended", "foundations_pending", "block", "wrong_block"]) {
       await reset(); const m = await member(); await consent(m); const e = await event(); const circle = id(serial++), block = id(serial++);
       await db.query("insert into circles values($1,$2,$3,null)", [circle, variant === "forming" ? "forming" : "active", ago(60)]);
@@ -443,7 +450,7 @@ test("durable SMS automation exercises current calendar access and no-retry beha
         await db.query("insert into block_circle_assignments(circle_id,block_id,assigned_at) values($1,$2,$3)", [circle, block, ago(60)]);
         await db.query("update experiences set visibility='block',circle_id=null,block_id=$2 where id=$1", [e.eventId, variant === "wrong_block" ? id(serial++) : block]);
       }
-      assert.equal((await automation.runMemberSmsAutomation()).accepted, ["valid", "block"].includes(variant) ? 1 : 0, variant);
+      assert.equal((await automation.runMemberSmsAutomation()).accepted, variant === "block" ? 1 : 0, variant);
     }
   });
   await t.test("final dispatch rejects cancellation, changed start, audience removal, link removal, stale window and new withdrawal", async () => {

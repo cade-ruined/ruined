@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { PGlite } from "@electric-sql/pglite";
-import { configuration, id, loader, read, installMemberSmsTemplateFixture } from "./member-sms-fixture.mjs";
+import { configuration, id, loader, read, installMemberSmsFounderHistory, installMemberSmsTemplateFixture } from "./member-sms-fixture.mjs";
 import { installMemberSmsFundingFixture } from "./member-sms-funding-fixture.mjs";
 import { installCircleRevealFunction } from "./circle-reveal-fixture.mjs";
 import { installCurrentOperatorFundingFunctions } from "./operator-funding-fixture.mjs";
@@ -66,6 +66,7 @@ export async function operationsFixture() {
   await installCurrentOperatorFundingFunctions(db);
   await installMemberSmsFundingFixture(db);
   await installCircleRevealFunction(db);
+  await installMemberSmsFounderHistory(db);
   await db.exec(read("db/migrations/20261008220000_member_sms_transport.sql"));
   await db.exec(read("db/migrations/20261008230000_member_sms_automation.sql"));
   await db.exec(read("db/migrations/20261102201731_member_sms_body_snapshot.sql"));

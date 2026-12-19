@@ -88,7 +88,7 @@ test('recipient counts distinguish current permissions from eligible members eve
   assert.deepEqual(nodes(counts).filter(node => node.type === 'dt').map(text), ['Eligible opted-in members', 'Current opt-ins in total']);
   assert.deepEqual(nodes(counts).filter(node => node.type === 'dd').map(text), ['5', '7']);
   assert.match(text(tree), /current paid or complimentary access and an open profile/);
-  assert.match(text(tree), /Each text still checks its audience and sending requirements/);
+  assert.match(text(tree), /Automatic call reminders are paused for the five founders and for all Circle calls/);
   h.cleanup();
 });
 

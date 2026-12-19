@@ -17,7 +17,7 @@ async function attempt(f, m, consentId, options = {}) {
 }
 async function fixture(t) { const f = await operationsFixture(); t.after(() => f.db.close()); return f; }
 
-test("SMS forecasts match canonical standing team invitations and retain funding, roster and permission gates", async t => {
+test("SMS forecasts omit original founders and Circle calls while retaining funding, roster and permission gates", async t => {
   const f=await fixture(t),m=await f.member(); await f.consent(m); const e=await f.event();
   const circle="e140cf3c-dd56-4164-b7e4-6c97fbd39d3e";
   await f.db.query("update member_lifecycle set billing_state='pending' where member_id=$1",[m.memberId]);
@@ -27,20 +27,24 @@ test("SMS forecasts match canonical standing team invitations and retain funding
   assert.equal((await f.view()).upcoming.items.length,0,"an operator role alone never substitutes for a call invitation");
   await f.db.query("insert into circles(id,status,activated_at) values($1,'active',$2)",[circle,f.ago(2880)]);
   await f.db.query("insert into circle_member_assignments(member_id,circle_id,assigned_at) values($1,$2,$3)",[m.memberId,circle,f.ago(2880)]);
-  assert.equal((await f.view()).upcoming.items.length,1);
-  await f.db.query("update platform_role_grants set granted_at=clock_timestamp() where auth_user_id=$1 and role_slug='ops_admin'",[m.authId]);
-  assert.equal((await f.view()).upcoming.items.length,0,"new standing authority cannot backfill an existing send window");
-  await f.db.query("update platform_role_grants set granted_at=$2 where auth_user_id=$1",[m.authId,f.ago(2880)]);
-  await f.db.query("update circle_member_assignments set assigned_at=clock_timestamp() where member_id=$1",[m.memberId]);
-  assert.equal((await f.view()).upcoming.items.length,0);
-  await f.db.query("update circle_member_assignments set assigned_at=$2 where member_id=$1",[m.memberId,f.ago(2880)]);
+  assert.equal((await f.view()).upcoming.items.length,0,"standing access cannot trigger a text");
+  await f.db.query("insert into experience_registrations(experience_id,person_id,member_id,status,source) values($1,$2,$3,'registered','ops')",[e.eventId,m.personId,m.memberId]);
+  await f.db.query("update circle_member_assignments set ended_at=now() where member_id=$1",[m.memberId]);
+  const transferred = (await f.view()).upcoming;
+  assert.equal(transferred.items.length,0,"an explicit invite does not override the pause after transfer");
+  assert.equal(transferred.currentOptIns,1,"consent remains on file");
+  assert.equal(transferred.eligibleOptIns,1,"non-reminder eligibility is unchanged");
+  await f.db.query("update circle_member_assignments set assignment_kind='affiliation',ended_at=null where member_id=$1",[m.memberId]);
+  assert.equal((await f.view()).upcoming.items.length,1,"an affiliated admin with their own invitation can receive reminders");
   await f.db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) values($1,'foundations_02','founder_test')",[e.eventId]);
-  assert.equal((await f.view()).upcoming.items.length,0,"founder tests never inherit standing invitations");
-  await f.db.query("insert into experience_registrations(experience_id,person_id,member_id,status,source) values($1,$2,$3,'registered','member')",[e.eventId,m.personId,m.memberId]);
-  assert.equal((await f.view()).upcoming.items.length,0);
-  await f.db.query("update experience_registrations set source='ops' where person_id=$1",[m.personId]);
-  assert.equal((await f.view()).upcoming.items.length,1);
+  assert.equal((await f.view()).upcoming.items.length,0,"founder tests are excluded even with an ops registration");
+  await f.db.query("update private.member_email_cadence_event_bindings set kind='circle',track='members' where experience_id=$1",[e.eventId]);
+  assert.equal((await f.view()).upcoming.items.length,0,"Circle cadence");
   await f.db.query("delete from private.member_email_cadence_event_bindings where experience_id=$1",[e.eventId]);
+  await f.db.query("update experiences set kind='circle_meeting' where id=$1",[e.eventId]);
+  assert.equal((await f.view()).upcoming.items.length,0,"manual Circle event");
+  await f.db.query("update experiences set kind='weekly_call' where id=$1",[e.eventId]);
+  assert.equal((await f.view()).upcoming.items.length,1);
   await f.db.query("delete from experience_registrations where person_id=$1",[m.personId]);
   await f.db.query("insert into experience_registrations(experience_id,person_id,status) values($1,$2,'waitlisted')",[e.eventId,m.personId]);
   assert.equal((await f.view()).upcoming.items.length,0);

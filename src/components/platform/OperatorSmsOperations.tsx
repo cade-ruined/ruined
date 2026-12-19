@@ -150,7 +150,7 @@ export default function OperatorSmsOperations({ preview = false, previewCommunic
         <div><dt>Eligible opted-in members</dt><dd>{overview.upcoming.eligibleOptIns}</dd></div>
         <div><dt>Current opt-ins in total</dt><dd>{overview.upcoming.currentOptIns}</dd></div>
       </dl>
-      <p className={styles.countExplanation}>Eligible members have current paid or complimentary access and an open profile. Each text still checks its audience and sending requirements.</p>
+      <p className={styles.countExplanation}>Eligible members have current paid or complimentary access and an open profile. Automatic call reminders are paused for the five founders and for all Circle calls.</p>
     </div> : null}
     <nav className={`operator-glass ${styles.nav}`} aria-label="Text views">{([['catalog','Messages'],['upcoming','Upcoming'],['activity','Activity']] as const).map(([value,label]) => <button key={value} type="button" aria-current={section === value ? "page" : undefined} onClick={() => { setQuery(""); onNavigate({view:value}); }}>{label}</button>)}</nav>
     {error ? <div className={styles.error} role="alert"><p>{error}</p>{overview ? <p>Showing the last successfully loaded records. Refresh to check the current state.</p> : null}</div> : null}
