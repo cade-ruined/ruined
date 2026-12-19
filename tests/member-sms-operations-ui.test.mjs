@@ -88,7 +88,7 @@ test('recipient counts distinguish current permissions from eligible members eve
   assert.deepEqual(nodes(counts).filter(node => node.type === 'dt').map(text), ['Eligible opted-in members', 'Current opt-ins in total']);
   assert.deepEqual(nodes(counts).filter(node => node.type === 'dd').map(text), ['5', '7']);
   assert.match(text(tree), /current paid or complimentary access and an open profile/);
-  assert.match(text(tree), /Automatic call reminders are paused for the five founders and for all Circle calls/);
+  assert.match(text(tree), /Automatic call reminders are paused for the five founders and for all Circle and Foundations calls/);
   h.cleanup();
 });
 
@@ -123,6 +123,9 @@ test('message stages and tabs report navigation without causing a send', () => {
   assert.deepEqual(changes, [{ view: 'upcoming' }]);
   nodes(tree).find(node => node.type === 'select').props.onChange({ currentTarget: { value: 'foundations' } });
   assert.deepEqual(changes[1], { bucket: 'foundations' });
+  tree = expanded(h.render({ ...p, bucket: 'foundations' }));
+  assert.match(text(tree), /Foundations 01 reminder Paused/);
+  assert.doesNotMatch(text(tree), /Standard call reminder|Day-before call reminder/);
 });
 
 test('each automatic text opens its editor and a successful save refreshes Operations', async () => {

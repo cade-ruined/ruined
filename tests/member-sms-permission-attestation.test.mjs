@@ -183,9 +183,9 @@ test("operator consent enters normal confirmation and permitted-call automation 
   const f = await fixture(t), m = await f.member();
   await seedMemberSmsPaidReservation(f.db, { memberId: m.memberId, personId: m.personId, reservation: id(9500), contract: id(9501) });
   const consentId = (await f.attest(await f.batch([m]))).recorded[0].consentId;
-  const event = await f.event({ startsAt: f.ago(-148), title: "Foundations First Call" });
+  const event = await f.event({ title: "Membership call" });
   await f.db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1", [event.eventId]);
-  await f.db.query("insert into private.member_email_cadence_event_bindings values($1,'foundations_01')", [event.eventId]);
+  await f.db.query("insert into private.member_email_cadence_event_bindings values($1,'membership')", [event.eventId]);
   await f.db.query("insert into experience_registrations(experience_id,person_id,member_id,status,source) values($1,$2,$3,'registered','ops')", [event.eventId, m.personId, m.memberId]);
   const sends = [], load = loader(f.env, {
     "@/lib/database/server": { getApplicationDatabase: () => f.sql },

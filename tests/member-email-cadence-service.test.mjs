@@ -245,10 +245,12 @@ test("admin cadence reviews and activations persist safely through real PostgreS
     await assert.rejects(f.service.activateCadence(f.other, competing.reviewToken), error => error.status === 409 && /sequence/.test(error.message));
     const paused = await f.service.pauseCadenceSequence(f.admin, active.id, active.revision);
     assert.equal(paused.active, false); assert.equal(paused.revision, 2);
+    assert.equal((await f.rows("sequences"))[0].snapshot.continueCohortEnrollment, true);
     await assert.rejects(f.service.pauseCadenceSequence(f.admin, active.id, active.revision), error => error.status === 409);
     const next = await f.service.previewCadence(f.admin, { ...draft, eventId: "" });
     const resumed = await f.service.activateCadence(f.admin, next.reviewToken);
     assert.equal(resumed.id, active.id); assert.equal(resumed.revision, 3);
+    assert.equal((await f.rows("sequences"))[0].snapshot.continueCohortEnrollment, undefined);
     assert.equal((await f.rows("deliveries")).length, 0);
   });
   await t.test("sequence approval requires a matching example, unchanged design, and active admin", async () => {

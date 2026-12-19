@@ -47,6 +47,8 @@ Actual calls still need to be scheduled with their working Meet link. Creating a
 
 An individual call's approval overrides inheritance. Paused calls stay paused. Pausing a sequence stops all of its inherited deliveries, including queued work. Updating or resuming an approved sequence refreshes unchanged, active inherited plans for future stages only. A call whose saved details or audience change requires an individual review; reconciliation never silently accepts those changes.
 
+Pausing a member Foundations sequence preserves its approved cohort enrollment. Paid and complimentary members can still receive their assigned Calendar invitations. The worker checks the same approved schedule, access, event, capacity, and roster rules, and does not create or refresh email plans during the pause. A fresh approval replaces the pause marker. A disabled sequence without that marker cannot enroll anyone.
+
 | Event / track | Email stages |
 | --- | --- |
 | Foundations 01 / members | Orientation 16 calendar days before; one week 7 calendar days before; 24 hours before; event date at 08:00 America/Denver |

@@ -905,9 +905,10 @@ test("pre-Foundations uses the approved copy and exact assigned date without a p
   const message=email.createRegistrationEmail({kind:"pre_foundations",memberName:"Alex",completionBasis:"complimentary",
     siteUrl:new URL("https://members.example.test"),foundationsCall:call});
   assert.equal(message.subject,"A few things worth knowing.");
+  assert.doesNotMatch(message.text + message.html, /couple days before each call/);
   for(const copy of ["You’re in. Now what?","FOUNDATIONS STARTS MARCH 4, 2027 AT 3:00 PM MT.",
     "Four calls. 90 minutes each. Time to get to work.","Your calendar: The rest of the year lives in your profile, on the left-hand side.",
-    "Your call links: They’re in your calendar. We’ll email them a couple days before each call, too. We’re thoughtful like that.",
+    "Open Calendar in your profile and select a call to find its Google Meet link.",
     "Schedule changes: They happen. If they do, you’ll know.","Questions? Check the FAQs on the RU/NED website or reach us at connect@theruinedproject.com.",
     "Your profile is home base.","Everything membership-related lives there.",
     "And before you start digging around wondering if you missed something: if it needs your attention, we’ll tell you.",

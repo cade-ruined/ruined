@@ -50,8 +50,14 @@ test("preview uses the same inventory without live configuration reads or active
 
 test("SMS requires both explicit switches, configured transport and worker, and an elapsed activation time", () => {
   const f = fixture();
-  const sms = () => f.catalog().filter(item => item.id.startsWith("sms:"));
-  assert.equal(sms().length, 5, "the confirmation and all call timing variants share the same delivery prerequisites");
+  const sms = () => {
+    const rows = f.catalog().filter(item => item.id.startsWith("sms:"));
+    const foundations = rows.filter(item => item.bucket === "foundations");
+    assert.equal(foundations.length, 2);
+    assert.ok(foundations.every(item => item.status === "paused" && item.statusLabel === "Paused"));
+    return rows.filter(item => item.bucket !== "foundations");
+  };
+  assert.equal(sms().length, 3, "confirmation and remaining call timing variants share the same prerequisites");
   assert.ok(sms().every(item => item.status === "paused"), "credentials alone never enable SMS");
   f.configuration.transport.enabled = true;
   assert.ok(sms().every(item => item.status === "paused"), "transport alone never enables automation");
@@ -132,8 +138,10 @@ test("SMS inventory labels defaults and directs operators to the saved text sett
   assert.equal(foundations.title, "Standard Foundations reminder");
   assert.equal(membership.channel, "texts");
   assert.equal(membership.bucket, "membership");
-  assert.equal(membership.title, "Standard Membership / Circle reminder");
-  for (const key of ["audience", "timing", "detail", "status", "statusLabel", "action"]) {
+  assert.equal(membership.title, "Standard Membership reminder");
+  assert.match(membership.audience, /Founders, Foundations calls, and Circle calls are excluded/);
+  assert.match(foundations.detail, /pause covers Foundations 01–04/);
+  for (const key of ["timing", "action"]) {
     assert.deepEqual(foundations[key], membership[key], key);
   }
   assert.match(foundations.timing, /60 minutes before/);

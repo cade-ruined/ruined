@@ -36,7 +36,7 @@ test("SMS forecasts omit original founders and Circle calls while retaining fund
   assert.equal(transferred.eligibleOptIns,1,"non-reminder eligibility is unchanged");
   await f.db.query("update circle_member_assignments set assignment_kind='affiliation',ended_at=null where member_id=$1",[m.memberId]);
   assert.equal((await f.view()).upcoming.items.length,1,"an affiliated admin with their own invitation can receive reminders");
-  await f.db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) values($1,'foundations_02','founder_test')",[e.eventId]);
+  await f.db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) values($1,'membership','founder_test')",[e.eventId]);
   assert.equal((await f.view()).upcoming.items.length,0,"founder tests are excluded even with an ops registration");
   await f.db.query("update private.member_email_cadence_event_bindings set kind='circle',track='members' where experience_id=$1",[e.eventId]);
   assert.equal((await f.view()).upcoming.items.length,0,"Circle cadence");
@@ -204,15 +204,21 @@ test("forecasts follow latest consent, phone, suppression, hold, registration an
   await f.db.exec("update experiences set cancelled_at=null; delete from integration_entity_links"); assert.equal((await f.view()).upcoming.items.length, 0);
 });
 
-test("Foundations timing comes from binding; future activation and stale durable jobs cannot promise a new send", async t => {
+test("Foundations exclusions follow binding and do not affect future activation or stale job checks", async t => {
   const f = await fixture(t), m = await f.member(); const c = await f.consent(m); const e = await f.event({ title: "Foundations 01", startsAt: f.ago(-148) });
   assert.equal((await f.view()).upcoming.items[0].dueAt, new Date(Date.parse(e.startsAt)-60*60000).toISOString(), "title alone uses standard notice");
   await f.db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind) values($1,'foundations_01')", [e.eventId]);
   assert.equal((await f.view()).upcoming.items.length, 0, "invalid Foundations binding is not a standard call");
   await f.db.exec("update experiences set visibility='invite_only',registration_mode='internal'");
   await f.db.query("insert into experience_registrations(experience_id,person_id,member_id,status,source) values($1,$2,$3,'registered','ops')", [e.eventId,m.personId,m.memberId]);
-  let result = await f.view(); assert.equal(result.upcoming.items[0].dueAt, new Date(Date.parse(e.startsAt)-150*60000).toISOString());
-  assert.match(result.upcoming.items[0].body, /RU\/NED Foundations starts today/);
+  await f.db.exec("update private.member_sms_templates set enabled=true where id='day_before'");
+  for (const kind of ["foundations_01", "foundations_02", "foundations_03", "foundations_04"]) {
+    await f.db.query("update private.member_email_cadence_event_bindings set kind=$1 where experience_id=$2",[kind,e.eventId]);
+    assert.equal((await f.view()).upcoming.items.length, 0, kind);
+  }
+  await f.db.exec("update private.member_email_cadence_event_bindings set kind='membership'");
+  await f.db.query("update experiences set starts_at=$1",[f.ago(-58)]);
+  assert.equal((await f.view()).upcoming.items.length, 1);
   f.env.MEMBER_SMS_AUTOMATION_ACTIVATED_AT=f.ago(-10);
   assert.equal((await f.view()).upcoming.items.length, 0, "window earlier than future activation excluded");
   f.env.MEMBER_SMS_AUTOMATION_ACTIVATED_AT=f.ago(60);
@@ -221,7 +227,7 @@ test("Foundations timing comes from binding; future activation and stale durable
   const key=`call:${e.eventId}:${Date.parse(startsAt)}:60m`;
   await f.db.query(`insert into private.member_sms_automation_jobs(member_id,reminder_kind,reminder_key,expected_consent_id,experience_id,starts_at,due_at,expires_at)
     values($1,'call_reminder',$2,$3,$4,$5,$6,$7)`,[m.memberId,key,c,e.eventId,startsAt,f.ago(92),f.ago(82)]);
-  result=await f.view(); assert.equal(result.upcoming.items.length,0); assert.equal(result.jobs.items[0].status,'queued');
+  let result=await f.view(); assert.equal(result.upcoming.items.length,0); assert.equal(result.jobs.items[0].status,'queued');
   await f.db.exec("update private.member_sms_automation_jobs set status='processing'");
   result=await f.view(); assert.equal(result.jobs.items[0].status,'processing'); assert.equal(result.upcoming.items.length,0);
 });

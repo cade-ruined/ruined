@@ -498,7 +498,11 @@ export async function pauseCadenceSequence(actor:string,sequenceId:unknown,revis
   if (!Number.isSafeInteger(revision) || Number(revision)<1) throw new AdminEmailError(400,"Reload the sequence before pausing it.");
   return getApplicationDatabase().begin(async tx=>{
     await requireAdminEmailActor(tx,actor,true);
-    const [sequence]=await tx`update private.member_email_cadence_sequences set active=false,revision=revision+1,updated_at=clock_timestamp()
+    // Pausing mail must not revoke an approved member cohort's Calendar enrollment.
+    // A fresh approval replaces the snapshot and clears this pause-only marker.
+    const [sequence]=await tx`update private.member_email_cadence_sequences set active=false,revision=revision+1,updated_at=clock_timestamp(),
+      snapshot=case when active and track='members' and kind in ('foundations_01','foundations_02','foundations_03','foundations_04')
+        then snapshot || '{"continueCohortEnrollment":true}'::jsonb else snapshot end
       where id=${sequenceId as string}::uuid and revision=${Number(revision)} returning id,revision`;
     if (!sequence) throw new AdminEmailError(409,"This sequence changed. Reload before pausing.");
     await tx`insert into operator_audit_events(actor_auth_user_id,action,subject_type,subject_id,metadata)

@@ -14,7 +14,8 @@ async function defaultDesign(tx: TransactionSql): Promise<CadenceDesignPlan | nu
   const [row] = await tx<Array<{ snapshot: CadenceDesignPlan }>>`select sequence.snapshot from private.member_email_cadence_sequences sequence
     join platform_users actor on actor.auth_user_id=sequence.approved_by and actor.status='active'
     join platform_role_grants grant_row on grant_row.auth_user_id=actor.auth_user_id and grant_row.role_slug='ops_admin' and grant_row.revoked_at is null
-    where sequence.active and sequence.track='members' and sequence.kind='foundations_01' order by sequence.updated_at desc limit 1`;
+    where (sequence.active or sequence.snapshot @> '{"continueCohortEnrollment":true}'::jsonb)
+      and sequence.track='members' and sequence.kind='foundations_01' order by sequence.updated_at desc limit 1`;
   if (!row) return null;
   const {template,bodyTarget,headingTarget,bindings,copy}=row.snapshot;
   return {template,bodyTarget,headingTarget,bindings,copy,siteUrl:SITE_URL};

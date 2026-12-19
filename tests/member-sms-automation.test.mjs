@@ -238,7 +238,8 @@ test("durable SMS automation exercises current calendar access and no-retry beha
     visibility: () => db.exec("update experiences set visibility='circle'"),
     circle: () => db.exec("update experiences set circle_id=gen_random_uuid()"),
     binding: () => db.exec("insert into private.member_email_cadence_event_bindings(experience_id,kind) select id,'circle' from experiences"),
-    track: () => db.exec("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) select id,'foundations_02','founder_test' from experiences"),
+    track: () => db.exec("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) select id,'membership','founder_test' from experiences"),
+    foundations: () => db.exec("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) select id,'foundations_02','members' from experiences"),
   };
   await t.test("every paused audience skips both reminder windows, even with an explicit roster", async () => {
     for (const [reason, pause] of Object.entries(pausedCalls)) {
@@ -321,19 +322,23 @@ test("durable SMS automation exercises current calendar access and no-retry beha
     const ready = await automation.runMemberSmsAutomation();
     assert.equal(ready.accepted, 1); assert.equal(ready.confirmationsAccepted, 0); assert.equal(sends.length, 1);
   });
-  await t.test("day-before respects the same explicit Foundations binding and confirmed audience", async () => {
-    await reset(); const m = await member(); await consent(m); const e = await event({ startsAt: ago(-1438), title: "Foundations 01" });
+  await t.test("all four Foundations calls skip short and day-before reminders for confirmed members", async () => {
+    await reset(); const m = await member(); await consent(m);
     await db.exec("update private.member_sms_templates set enabled=true where id='day_before'");
-    await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind) values($1,'foundations_01')", [e.eventId]);
-    assert.equal((await automation.runMemberSmsAutomation()).queued, 0, "invalid Foundations binding cannot fall back to a public reminder");
-    await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1", [e.eventId]);
-    assert.equal((await automation.runMemberSmsAutomation()).accepted, 0, "confirmed invitation is required");
-    // That blocked occurrence is durable; use a newly scheduled occurrence after adding the roster.
-    await db.query("update experiences set starts_at=$2 where id=$1", [e.eventId, ago(-1437)]);
-    await db.query("insert into experience_registrations(experience_id,person_id,member_id,status,source) values($1,$2,$3,'registered','ops')", [e.eventId,m.personId,m.memberId]);
-    assert.equal((await automation.runMemberSmsAutomation()).accepted, 1);
-    assert.match(sends.at(-1).body, /Foundations 01 is tomorrow at/);
-    assert.doesNotMatch(sends.at(-1).body, /starts today/);
+    for (const kind of ["foundations_01", "foundations_02", "foundations_03", "foundations_04"]) {
+      for (const minutes of [58,148,1438]) {
+        const e = await event({ startsAt: ago(-minutes) });
+        await db.query("update experiences set kind='academy_session',visibility='invite_only',registration_mode='internal' where id=$1", [e.eventId]);
+        await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind,track) values($1,$2,'members')", [e.eventId,kind]);
+        await roster(m,e);
+      }
+    }
+    assert.equal((await automation.runMemberSmsAutomation()).queued, 0);
+    assert.equal(sends.length, 0);
+    const other = await event({ title: "Foundations 01" });
+    await db.query("update experiences set kind='academy_session',visibility='invite_only',registration_mode='internal' where id=$1", [other.eventId]);
+    await roster(m,other);
+    assert.equal((await automation.runMemberSmsAutomation()).accepted, 1, "an independent Academy session stays eligible regardless of title");
   });
   await t.test("new settings never backfill and changes invalidate an already reserved occurrence", async () => {
     await reset(); const m = await member(); await consent(m); await event();
@@ -362,45 +367,25 @@ test("durable SMS automation exercises current calendar access and no-retry beha
     assert.equal(await sql.begin(tx => repo.validateMemberSmsAutomationOccurrence(tx,input,config)), false);
     assert.equal(options.guard instanceof Function, true);
   });
-  await t.test("only explicit Foundations 01 sends at 150 minutes with approved copy and current Meet link", async () => {
-    for (const minutes of [151,148,139,58]) {
-      await reset(); const m=await member(); await consent(m); const e=await event({ startsAt:ago(-minutes), title:"First call" });
-      await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-      await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind) values($1,'foundations_01')",[e.eventId]);
-      await db.query("insert into experience_registrations(experience_id,person_id,status,source) values($1,$2,'registered','ops')",[e.eventId,m.personId]);
-      const result=await automation.runMemberSmsAutomation();
-      assert.equal(result.accepted,minutes===148 ? 1 : 0, `${minutes} minutes`);
-      if (minutes===148) {
-        const when=new Intl.DateTimeFormat("en-US",{timeZone:e.timeZone,hour:"numeric",minute:"2-digit",timeZoneName:"shortGeneric"}).format(new Date(e.startsAt));
-        assert.equal(sends[1].body,`RU/NED Foundations starts today at ${when}. Your Google Meet link: https://meet.google.com/abc-defg-hij. We’ll see you soon. Reply STOP to unsubscribe or HELP for help.`);
-        assert.equal((await automation.runMemberSmsAutomation()).processed,0);
-        const job=(await db.query("select reminder_key,extract(epoch from starts_at-due_at)/60 as notice from private.member_sms_automation_jobs where reminder_kind='call_reminder'")).rows[0];
-        assert.equal(Number(job.notice),150);
-        assert.ok(job.reminder_key.endsWith(":60m"),"original occurrence identity survives changed notice timing");
-      }
-    }
-    await reset(); const m=await member(); await consent(m); await event({startsAt:ago(-148),title:"FOUNDATIONS 01"});
-    assert.equal((await automation.runMemberSmsAutomation()).processed,0,"title alone never classifies a call");
-  });
-  await t.test("Foundations 01 timing never grants consent or access and dispatch rechecks classification and exact Meet link", async () => {
+  await t.test("dispatch rechecks a permitted call’s classification, Meet link, account and consent", async () => {
     for (const mutation of [
-      async (_m,e)=>db.query("update private.member_email_cadence_event_bindings set kind='foundations_02' where experience_id=$1",[e.eventId]),
+      async (_m,e)=>db.query("update private.member_email_cadence_event_bindings set kind='foundations_01' where experience_id=$1",[e.eventId]),
       async (_m,e)=>db.query(`update integration_entity_links set metadata='{"meetingUri":"https://meet.google.com/xyz-abcd-efg"}' where local_entity_id=$1`,[e.eventId]),
       async (m)=>db.query("insert into member_registration_access values($1,null)",[m.memberId]),
       async (m)=>consent(m,ago(0),{decision:"withdrawn"}),
     ]) {
       await reset(); const m=await member(); const consentId=await consent(m); await acceptedConfirmation(m,consentId);
-      const e=await event({startsAt:ago(-148)});
+      const e=await event();
       await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-      await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind) values($1,'foundations_01')",[e.eventId]);
+      await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind) values($1,'membership')",[e.eventId]);
       await db.query("insert into experience_registrations(experience_id,person_id,status,source) values($1,$2,'registered','ops')",[e.eventId,m.personId]);
       const {input,options}=await nextReminder();const reservation=await transport.reserveMemberSmsAttempt(sql,input,"fixture",options);
       assert.ok(reservation.attemptId);await mutation(m,e);
-      assert.equal((await transport.dispatchReservedMemberSms(sql,input,reservation,()=>assert.fail("Changed Foundations source must not send"),options)).status,"blocked");
+      assert.equal((await transport.dispatchReservedMemberSms(sql,input,reservation,()=>assert.fail("Changed call source must not send"),options)).status,"blocked");
     }
-    await reset();const m=await member();const e=await event({startsAt:ago(-148)});
+    await reset();const m=await member();const e=await event();
     await db.query("update experiences set visibility='invite_only',registration_mode='internal' where id=$1",[e.eventId]);
-    await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind) values($1,'foundations_01')",[e.eventId]);
+    await db.query("insert into private.member_email_cadence_event_bindings(experience_id,kind) values($1,'membership')",[e.eventId]);
     await db.query("insert into experience_registrations(experience_id,person_id,status,source) values($1,$2,'registered','ops')",[e.eventId,m.personId]);
     assert.equal((await automation.runMemberSmsAutomation()).processed,0,"explicit roster never implies SMS consent");
   });
